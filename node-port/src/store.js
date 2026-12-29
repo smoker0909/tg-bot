@@ -1,0 +1,73 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+export const initialState = () => ({
+  videos: [], progress: {}, requests: {}, verification: {}, premium: {},
+  tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}
+});
+const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos'];
+const arrays = ['videos','tickets','broadcasts','queue','logs'];
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const identifier = value => (typeof value === 'string' && value.length > 0) || (Number.isSafeInteger(value));
+export function validateState(state) {
+  if (!isRecord(state)) throw new Error('Invalid state: expected an object');
+  for (const name of records) if (name in state && !isRecord(state[name])) throw new Error(`Invalid state field: ${name}`);
+  for (const name of arrays) if (name in state && !Array.isArray(state[name])) throw new Error(`Invalid state field: ${name}`);
+  if (state.tickets && state.tickets.some(t => !isRecord(t) || (t.replies != null && (!Array.isArray(t.replies) || t.replies.some(r => !isRecord(r)))) || (t.notifications != null && (!isRecord(t.notifications) || Object.values(t.notifications).some(n => !isRecord(n)))))) throw new Error('Invalid state field: tickets');
+  if (state.broadcasts && state.broadcasts.some(b => !isRecord(b) || !Array.isArray(b.recipients) || b.recipients.some(r => !isRecord(r)))) throw new Error('Invalid state field: broadcasts');
+  if (state.videos && state.videos.some(v => typeof v !== 'string' || !v)) throw new Error('Invalid state field: videos');
+  for (const name of ['progress','requests','dailyVideos']) {
+    if (state[name] && Object.values(state[name]).some(v => !count(v))) throw new Error(`Invalid state field: ${name}`);
+  }
+  if (state.queue && state.queue.some(q => !isRecord(q) || typeof q.id !== 'string' || !q.id || !identifier(q.chat_id) || !identifier(q.message_id) || !Number.isFinite(q.delete_time) || !count(q.attempts))) throw new Error('Invalid state field: queue');
+  for (const name of ['verification','premium','supportLinks']) {
+    if (state[name] && Object.values(state[name]).some(v => !isRecord(v) || !Number.isFinite(v.expires_at))) throw new Error(`Invalid state field: ${name}`);
+  }
+  if (state.logs && state.logs.some(log => !isRecord(log))) throw new Error('Invalid state field: logs');
+}
+
+// One process owns this store. Operations, including disk commits, are serialized.
+export class Store {
+  constructor(dir) { this.dir = path.resolve(dir); this.file = path.join(this.dir, 'state.json'); this.chain = Promise.resolve(); }
+  async init() {
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    try {
+      const parsed = JSON.parse(await fs.readFile(this.file, 'utf8'));
+      validateState(parsed);
+      this.state = { ...initialState(), ...parsed };
+    }
+    catch (e) { if (e.code !== 'ENOENT') throw e; this.state = initialState(); await this.write(); }
+    // A process may have died after Telegram accepted a reply but before recording it.
+    let changed = false;
+    for (const ticket of this.state.tickets) for (const reply of ticket.replies || []) {
+      if (reply.status === 'sending') { reply.status = 'unknown'; changed = true; }
+    }
+    for (const ticket of this.state.tickets) for (const notification of Object.values(ticket.notifications || {})) {
+      if (notification.status === 'sending') { notification.status = 'unknown'; changed = true; }
+    }
+    for (const broadcast of this.state.broadcasts) for (const recipient of broadcast.recipients) {
+      if (recipient.status === 'sending') { recipient.status = 'unknown'; changed = true; }
+    }
+    if (changed) await this.write();
+    return this;
+  }
+  async write() {
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    validateState(this.state);
+    const file = await fs.open(tmp, 'w', 0o600);
+    try { await file.writeFile(JSON.stringify(this.state, null, 2)); await file.sync(); }
+    finally { await file.close(); }
+    await fs.rename(tmp, this.file);
+  }
+  transaction(fn) {
+    const operation = this.chain.then(async () => {
+      const previous = structuredClone(this.state);
+      try { const result = await fn(this.state); await this.write(); return result; }
+      catch (e) { this.state = previous; throw e; }
+    });
+    this.chain = operation.catch(() => {});
+    return operation;
+  }
+  async snapshot() { await this.chain; return structuredClone(this.state); }
+}

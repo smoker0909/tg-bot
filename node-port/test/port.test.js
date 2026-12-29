@@ -1,0 +1,574 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { Store } from '../src/store.js';
+import { App } from '../src/app.js';
+import { createServer } from '../src/http.js';
+import { runJobs } from '../src/jobs.js';
+import { Telegram, Shortener } from '../src/services.js';
+import { legacyPatternMatches, videoHealth } from '../src/video-health.js';
+import { performAdminAction } from '../src/admin-actions.js';
+
+// Fail closed if a test accidentally tries to contact an external service.
+const loopbackFetch = globalThis.fetch;
+globalThis.fetch = (input, options = {}) => {
+  const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Tests allow HTTP loopback only');
+  return loopbackFetch(input, { ...options, redirect: options.redirect ?? 'error' });
+};
+
+async function fixture(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'video-port-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = await new Store(dir).init();
+  const calls = []; let failVideo = false, failDelete = false;
+  const telegram = { async call(method, args) {
+    calls.push({ method, args });
+    if (method === 'sendVideo' && failVideo) throw Error('send failed');
+    if (method === 'deleteMessage' && failDelete) throw Error('delete failed');
+    if (method === 'getChatMember') return { status: 'member' };
+    return { message_id: calls.length };
+  } };
+  let now = 1700000000000;
+  const config = { baseUrl: 'https://example.invalid', botUsername: 'example_bot', webhookSecret: 'test-secret', adminUsername: 'admin-test', adminPassword: 'long-test-password', adminTelegramId: '', channelId: '', channelJoinUrl: '', secureCookies: false };
+  const app = new App(store, telegram, { shorten: async url => url }, config, () => now);
+  return { app, store, calls, config, telegram, advance: n => { now += n; }, failVideo: v => { failVideo = v; }, failDelete: v => { failDelete = v; } };
+}
+const message = (text, id = 1, update = 1) => ({ update_id: update, message: { chat: { id }, from: { id, first_name: 'Tester' }, text } });
+
+test('verification, membership, next, random, reset and premium flows', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['file-one', 'file-two']; });
+  await f.app.handleUpdate(message('/start'));
+  let s = await f.store.snapshot();
+  assert.equal(s.verification['1'].verified, false);
+  assert.equal(await f.app.verify('1', 'wrong'), false);
+  assert.equal(await f.app.verify('1', s.verification['1'].token), true);
+  await f.app.handleUpdate(message('/next', 1, 2));
+  s = await f.store.snapshot();
+  assert.equal(s.progress['1'], 1);
+  assert.equal(s.requests['1'], 1);
+  assert.ok(s.queue.some(x => x.type === 'video'));
+  await f.app.handleUpdate(message('/random', 1, 3));
+  assert.equal((await f.store.snapshot()).progress['1'], 1);
+  f.advance(3000);
+  await f.app.handleUpdate(message('/next', 1, 4));
+  await f.app.handleUpdate(message('/premium', 1, 5));
+  assert.ok((await f.store.snapshot()).premium['1']);
+  await f.app.handleUpdate(message('/reset', 1, 6));
+  assert.equal((await f.store.snapshot()).progress['1'], 0);
+});
+
+test('failed delivery does not advance; deletion failures remain queued for retry', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['file']; s.verification['1'] = { verified: true, expires_at: 1800000000000 }; });
+  f.failVideo(true);
+  await assert.rejects(f.app.handleUpdate(message('/next')), /send failed/);
+  assert.equal((await f.store.snapshot()).progress['1'], undefined);
+  f.failVideo(false);
+  f.advance(3000);
+  await f.app.handleUpdate(message('/next', 1, 2));
+  f.advance(16 * 60000); f.failDelete(true);
+  await f.app.processQueue();
+  assert.ok((await f.store.snapshot()).queue.every(q => q.attempts === 1));
+  f.advance(121000); f.failDelete(false);
+  await f.app.processQueue();
+  assert.equal((await f.store.snapshot()).queue.length, 0);
+});
+
+test('store serializes concurrent updates and survives restart', async t => {
+  const f = await fixture(t);
+  await Promise.all(Array.from({ length: 30 }, () => f.store.transaction(s => { s.requests['1'] = (s.requests['1'] || 0) + 1; })));
+  const reopened = await new Store(f.store.dir).init();
+  assert.equal((await reopened.snapshot()).requests['1'], 30);
+});
+
+test('membership gate, verification failure and duplicate updates', async t => {
+  const f = await fixture(t);
+  f.app.shortener = { shorten: async () => { throw Error('offline'); } };
+  await f.app.handleUpdate(message('/start'));
+  assert.equal((await f.store.snapshot()).verification['1'], undefined);
+  assert.match(f.calls.at(-1).args.text, /unavailable/);
+  await f.store.transaction(s => { s.verification['1'] = { verified:true, expires_at:1800000000000 }; s.videos = ['file']; });
+  f.config.channelId = 'example-channel';
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'getChatMember') return { status:'left' };
+    return { message_id:f.calls.length };
+  };
+  await f.app.handleUpdate(message('/next', 1, 2));
+  assert.equal((await f.store.snapshot()).progress['1'], undefined);
+  assert.match(f.calls.at(-1).args.text, /membership/i);
+  const before = f.calls.length;
+  await f.app.handleUpdate(message('/next', 1, 2));
+  assert.equal(f.calls.length, before);
+});
+
+test('HTTP rejects forged webhook and admin CSRF; supports tickets', async t => {
+  const f = await fixture(t);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/webhook', { method: 'POST', headers: { 'content-type':'application/json' }, body: '{}' });
+  assert.equal(r.status, 403);
+  r = await fetch(base + '/admin/api?resource=stats', { redirect:'manual' });
+  assert.equal(r.status, 401);
+  r = await fetch(base + '/webhook', { method: 'POST', headers: { 'content-type':'application/json', 'x-telegram-bot-api-secret-token':f.config.webhookSecret }, body: JSON.stringify(message('/start')) });
+  assert.equal(r.status, 200);
+  r = await fetch(base + '/admin/login', { method:'POST', redirect:'manual', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({ username:f.config.adminUsername, password:f.config.adminPassword }) });
+  assert.equal(r.status, 303);
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  r = await fetch(base + '/admin/clear-logs', { method:'POST', headers:{ cookie, 'content-type':'application/x-www-form-urlencoded' }, body:'csrf=wrong' });
+  assert.equal(r.status, 403);
+  r = await fetch(base + '/admin?view=videos', { headers:{ cookie } });
+  const document = await r.text();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(document)[1];
+  r = await fetch(base + '/admin/add-video', { method:'POST', redirect:'manual', headers:{ cookie, 'content-type':'application/x-www-form-urlencoded' }, body:new URLSearchParams({ csrf, video_id:'example-video' }) });
+  assert.equal(r.status, 303);
+  assert.deepEqual((await f.store.snapshot()).videos, ['example-video']);
+  r = await fetch(base + '/admin/api?resource=videos', { headers:{cookie} });
+  assert.equal((await r.json()).health.total, 1);
+  r = await fetch(base + '/admin/check-videos', { method:'POST', redirect:'manual', headers:{ cookie, 'content-type':'application/x-www-form-urlencoded' }, body:new URLSearchParams({ csrf, limit:'1' }) });
+  assert.equal(r.status, 303);
+  assert.equal((await f.store.snapshot()).videoCheck.results[0].result, 'accepted');
+  r = await fetch(base + '/support', { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({name:'Tester',telegramId:'1',category:'other',priority:'normal',subject:'Help',description:'Problem'}) });
+  assert.equal(r.status, 201);
+  assert.equal((await f.store.snapshot()).tickets.length, 1);
+});
+
+test('scheduled jobs back up progress and expire tokens', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.progress['1'] = 3; s.verification['1'] = { expires_at: 1 }; });
+  await runJobs(f.app);
+  assert.equal((await f.store.snapshot()).verification['1'], undefined);
+  const files = await fs.readdir(path.join(f.store.dir, 'backups'));
+  const backup = JSON.parse(await fs.readFile(path.join(f.store.dir, 'backups', files[0]), 'utf8'));
+  assert.equal(backup.progress['1'], 3);
+});
+
+test('external adapters can be exercised with mocked fetch only', async () => {
+  const calls = [];
+  const mock = async (url, options) => { calls.push({ url: String(url), options }); return { ok: true, json: async () => ({ ok:true, result:{ status:'member' }, status:'success', shortenedUrl:'https://example.invalid/a' }) }; };
+  assert.equal((await new Telegram('placeholder', mock).call('getChatMember', {})).status, 'member');
+  assert.equal(await new Shortener('placeholder', mock).shorten('https://example.invalid/path'), 'https://example.invalid/a');
+  assert.equal(calls.length, 2);
+});
+
+test('support replies require a verified ticket, persist failure, and retry with mocked Telegram', async t => {
+  const f = await fixture(t);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  await f.app.handleUpdate(message('/support'));
+  const link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url);
+  let pageResponse = await fetch(base + '/support' + link.search);
+  assert.match(await pageResponse.text(), /name="name" placeholder="Name" value="Tester"/);
+  const body = new URLSearchParams({ name:'Tester', telegramId:'1', category:'other', priority:'normal', subject:'Help', description:'Problem', link:link.searchParams.get('link') });
+  let r = await fetch(base + '/support', { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body });
+  assert.equal(r.status, 201);
+  const ticket = (await f.store.snapshot()).tickets[0];
+  assert.equal(ticket.verified_telegram_id, '1');
+  assert.equal((await f.store.snapshot()).supportLinks['1'], undefined);
+  r = await fetch(base + '/admin/reply', { method:'POST', redirect:'manual', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({ticket_id:ticket.ticket_id,message:'hello'}) });
+  assert.equal(r.status, 303);
+  r = await fetch(base + '/admin/login', { method:'POST', redirect:'manual', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword}) });
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  r = await fetch(base + '/admin?view=support', { headers:{cookie} });
+  const csrf = /name="csrf" value="([^"]+)"/.exec(await r.text())[1];
+  let fail = true;
+  f.app.telegram.call = async (method, args) => { f.calls.push({ method, args }); if (fail) throw Error('offline'); return {message_id:99}; };
+  const send = (route, data) => fetch(base + route, { method:'POST', redirect:'manual', headers:{cookie,'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(data) });
+  r = await send('/admin/reply', {csrf:'wrong',ticket_id:ticket.ticket_id,message:'hello'});
+  assert.equal(r.status, 403);
+  r = await send('/admin/reply', {csrf,ticket_id:ticket.ticket_id,message:'hello'});
+  assert.equal(r.status, 502);
+  let saved = (await f.store.snapshot()).tickets[0].replies[0];
+  assert.equal(saved.status, 'failed');
+  assert.equal((await new Store(f.store.dir).init()).state.tickets[0].replies[0].status, 'failed');
+  fail = false;
+  r = await send('/admin/retry-reply', {csrf,ticket_id:ticket.ticket_id,reply_id:saved.id});
+  assert.equal(r.status, 200);
+  saved = (await f.store.snapshot()).tickets[0].replies[0];
+  assert.equal(saved.status, 'sent');
+  assert.equal(saved.attempts, 2);
+  assert.equal(f.calls.at(-1).args.chat_id, '1');
+  r = await send('/admin/retry-reply', {csrf,ticket_id:ticket.ticket_id,reply_id:saved.id});
+  assert.equal(r.status, 400);
+});
+
+test('unverified and mismatched support recipients cannot receive replies', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.tickets.push({ticket_id:'legacy', telegram_id:'1'}); });
+  await assert.rejects(f.app.createReply('legacy', 'hello', 'admin'), /verified/);
+  await f.app.handleUpdate(message('/support'));
+  const link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const body = new URLSearchParams({name:'Tester', telegramId:'2', category:'other', priority:'normal', subject:'Help', description:'Problem', link:link.searchParams.get('link')});
+  const r = await fetch(base + '/support', {method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body});
+  assert.equal(r.status, 400);
+  assert.equal((await f.store.snapshot()).tickets.length, 1);
+});
+
+test('support link cannot be reused or used after expiry', async t => {
+  const f = await fixture(t);
+  const start = async () => {
+    const server = createServer(f.app, f.config);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  const submit = async (base, link) => fetch(base + '/support', { method:'POST', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({name:'Tester',telegramId:'1',category:'other',priority:'normal',subject:'Help',description:'Problem',link}) });
+  await f.app.handleUpdate(message('/support'));
+  let link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url).searchParams.get('link');
+  assert.equal((await submit(await start(), link)).status, 201);
+  assert.equal((await submit(await start(), link)).status, 400);
+  await f.app.handleUpdate(message('/support', 1, 2));
+  link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url).searchParams.get('link');
+  f.advance(31 * 60000);
+  assert.equal((await submit(await start(), link)).status, 400);
+  assert.equal((await f.store.snapshot()).tickets.length, 1);
+});
+
+test('reply interrupted by restart is marked unknown and never automatically resent', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => s.tickets.push({ticket_id:'test', verified_telegram_id:'1', replies:[{id:'r',status:'sending',text:'message',attempts:1}]}));
+  const reopened = await new Store(f.store.dir).init();
+  assert.equal((await reopened.snapshot()).tickets[0].replies[0].status, 'unknown');
+  assert.equal(f.calls.length, 0);
+});
+
+test('video diagnostics are advisory and failed getFile checks never remove IDs', async t => {
+  const f = await fixture(t);
+  const matching = 'BAACAgU' + 'A'.repeat(30), other = 'unknown-file';
+  assert.equal(legacyPatternMatches(matching), true);
+  assert.deepEqual(videoHealth([matching, other]), {total:2, legacy_pattern_matching:1, legacy_pattern_other:1});
+  await f.store.transaction(s => { s.videos = [matching, other]; s.progress['1'] = 1; });
+  f.app.telegram.call = async (method, args) => { assert.equal(method, 'getFile'); if (args.file_id === other) throw Error('network failure'); return {}; };
+  assert.deepEqual((await f.app.checkVideoSample(2)).map(x => x.result), ['accepted','unknown']);
+  const state = await f.store.snapshot();
+  assert.deepEqual(state.videos, [matching, other]);
+  assert.equal(state.progress['1'], 1);
+  assert.equal(state.videoCheck.results[1].result, 'unknown');
+  await assert.rejects(f.app.checkVideoSample(11), /between/);
+});
+
+test('legacy admin actions require a session, methods and CSRF', async t => {
+  const f = await fixture(t);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/admin/index.php?action=get_stats');
+  assert.equal(r.status, 401);
+  r = await fetch(base + '/admin/login', { method:'POST', redirect:'manual', headers:{'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword}) });
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  r = await fetch(base + '/admin/api?resource=csrf', {headers:{cookie}});
+  assert.equal(r.headers.get('cache-control'), 'no-store');
+  const {csrf} = await r.json();
+  const get = action => fetch(base + '/admin/index.php?action=' + action, {headers:{cookie}});
+  const post = (action, values = {}, csrfValue = csrf) => fetch(base + '/admin/?action=' + action, {method:'POST', headers:{cookie,'content-type':'application/x-www-form-urlencoded','x-csrf-token':csrfValue}, body:new URLSearchParams(values)});
+  for (const action of ['clear_logs','update_ticket_status','broadcast_message','reset_user_progress','add_video','delete_video']) assert.equal((await get(action)).status, 405);
+  assert.equal((await post('get_stats')).status, 405);
+  assert.equal((await post('add_video', {video_id:'v'}, 'wrong')).status, 403);
+  assert.equal((await post('add_video', {video_id:'v'}, '')).status, 403);
+  assert.equal((await get('does_not_exist')).status, 404);
+  assert.deepEqual((await f.store.snapshot()).videos, []);
+});
+
+test('legacy admin read and write actions use PHP-shaped results and shared persistence', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.videos = ['old','remaining']; s.progress = {'1':1,'2':2}; s.requests = {'1':1,'2':1};
+    s.logs = [{message:'old'},{message:'new'}];
+    s.tickets = [{ticket_id:'first',status:'open'},{ticket_id:'second',status:'open'}];
+  });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/admin/login', {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword})});
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  const csrf = (await (await fetch(base + '/admin/api?resource=csrf', {headers:{cookie}})).json()).csrf;
+  const get = async action => (await fetch(base + '/admin/index.php?action=' + action, {headers:{cookie}})).json();
+  const post = async (action, values = {}) => (await fetch(base + '/admin/index.php?action=' + action, {method:'POST',headers:{cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,...values})})).json();
+  assert.deepEqual(await get('get_stats'), {total_videos:2,total_users:2,average_progress:1.5});
+  assert.deepEqual((await get('get_logs')).map(x => x.message), ['new','old']);
+  assert.deepEqual((await get('get_support_tickets')).map(x => x.ticket_id), ['second','first']);
+  assert.deepEqual(await get('get_videos'), ['old','remaining']);
+  assert.equal((await post('add_video', {video_id:'  new  '})).success, true);
+  assert.equal((await post('add_video', {video_id:'new'})).success, false);
+  assert.equal((await post('delete_video', {video_id:'missing'})).success, false);
+  assert.equal((await post('delete_video', {video_id:'old'})).success, true);
+  assert.equal((await f.store.snapshot()).progress['2'], 1);
+  assert.equal((await post('reset_user_progress', {user_id:'2'})).success, true);
+  assert.equal((await post('reset_user_progress', {user_id:'2'})).success, false);
+  assert.equal((await post('update_ticket_status', {ticket_id:'missing',status:'resolved'})).success, false);
+  assert.equal((await post('update_ticket_status', {ticket_id:'first',status:'unexpected'})).success, false);
+  assert.equal((await post('update_ticket_status', {ticket_id:'first',status:'resolved'})).success, true);
+  assert.ok((await f.store.snapshot()).tickets[0].resolved_at);
+  assert.equal((await post('update_ticket_status', {ticket_id:'first',status:'open'})).success, true);
+  assert.equal((await f.store.snapshot()).tickets[0].resolved_at, null);
+  assert.equal((await post('broadcast_message', {message:' '})).success, false);
+  f.app.telegram.call = async (method, args) => { assert.equal(method, 'sendMessage'); if (args.chat_id === '2') throw Error('offline'); return {}; };
+  const broadcast = await post('broadcast_message', {message:'hello'});
+  assert.deepEqual([broadcast.success,broadcast.sent,broadcast.failed], [false,1,1]);
+  assert.equal((await post('clear_logs')).success, true);
+  assert.deepEqual(await get('get_logs'), []);
+  assert.deepEqual((await new Store(f.store.dir).init()).state.videos, ['remaining','new']);
+});
+
+test('legacy admin action accepts multipart fields with CSRF header', async t => {
+  const f = await fixture(t);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/admin/login', {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword})});
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  const csrf = (await (await fetch(base + '/admin/api?resource=csrf', {headers:{cookie}})).json()).csrf;
+  const formData = new FormData(); formData.append('video_id','multipart-id');
+  r = await fetch(base + '/admin/?action=add_video', {method:'POST',headers:{cookie,'x-csrf-token':csrf},body:formData});
+  assert.equal((await r.json()).success, true);
+  assert.deepEqual((await f.store.snapshot()).videos, ['multipart-id']);
+});
+
+test('admin pages expose escaped, contextual controls and preserve the active view after actions', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.videos = ['first-video', 'second-video'];
+    s.progress['1'] = 1; s.requests['1'] = 3;
+    s.logs.push({timestamp:'now',type:'info',message:'<script>bad()</script>'});
+    s.tickets.push({ticket_id:'T1',subject:'<script>bad()</script>',name:'Example',telegram_id:'1',category:'other',priority:'normal',description:'Need help',status:'in_progress',created_at:'now',verified_telegram_id:'1',replies:[]});
+  });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/admin/login', {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword})});
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  const get = view => fetch(base + '/admin?view=' + view, {headers:{cookie}});
+  r = await get('users');
+  let body = await r.text();
+  const csrf = /name="csrf" value="([^"]+)"/.exec(body)[1];
+  assert.match(body, /50%/);
+  assert.match(body, /name="user_id" value="1"/);
+  assert.match(body, /Reset progress/);
+  const post = (path, fields = {}) => fetch(base + '/admin/' + path, {method:'POST',redirect:'manual',headers:{cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,...fields})});
+  r = await post('reset-user', {user_id:'1'});
+  assert.equal(r.headers.get('location'), '/admin?view=users');
+  assert.equal((await f.store.snapshot()).progress['1'], undefined);
+  r = await post('reset-user', {user_id:'1'});
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /User not found/);
+  r = await get('videos'); body = await r.text();
+  assert.match(body, /first-video/);
+  assert.match(body, /Delete video/);
+  r = await post('delete-video', {video_id:'first-video'});
+  assert.equal(r.headers.get('location'), '/admin?view=videos');
+  r = await get('support'); body = await r.text();
+  assert.match(body, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+  assert.doesNotMatch(body, /<script>bad/);
+  assert.match(body, /value="in_progress" selected/);
+  assert.match(body, /Send reply/);
+  r = await post('ticket', {ticket_id:'T1',status:'resolved'});
+  assert.equal(r.headers.get('location'), '/admin?view=support');
+  assert.equal((await f.store.snapshot()).tickets[0].status, 'resolved');
+  r = await get('logs'); body = await r.text();
+  assert.match(body, /&lt;script&gt;bad\(\)&lt;\/script&gt;/);
+  r = await post('clear-logs');
+  assert.equal(r.headers.get('location'), '/admin?view=logs');
+  assert.equal((await f.store.snapshot()).logs.length, 0);
+  r = await get('tools'); assert.match(await r.text(), /Send broadcast/);
+  r = await post('broadcast', {message:'hello'});
+  assert.equal(r.status, 200);
+  assert.match(await r.text(), /Broadcast sent to 1 users; 0 failed/);
+});
+
+test('daily video count persists successful next and random deliveries and reports once', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['file-one','file-two']; s.verification['1'] = {verified:true,expires_at:1800000000000}; });
+  await f.app.handleUpdate(message('/next',1,1));
+  await f.app.handleUpdate(message('/random',1,2));
+  f.failVideo(true);
+  f.advance(3000);
+  await assert.rejects(f.app.handleUpdate(message('/next',1,3)), /send failed/);
+  const day = new Date(f.app.clock()).toISOString().slice(0,10);
+  assert.equal((await new Store(f.store.dir).init()).state.dailyVideos[day], 2);
+  f.config.adminTelegramId = '42';
+  await runJobs(f.app);
+  await runJobs(f.app);
+  const reports = f.calls.filter(c => c.method === 'sendMessage' && c.args.chat_id === '42');
+  assert.equal(reports.length, 1);
+  assert.match(reports[0].args.text, /Videos delivered today \(UTC\): 2/);
+});
+
+test('video update is remembered before a failed confirmation and is not sent again', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['one','two']; s.verification['1'] = {verified:true,expires_at:1800000000000}; });
+  let videos = 0;
+  f.app.telegram.call = async method => {
+    if (method === 'sendVideo') { videos++; return {message_id:42}; }
+    if (method === 'sendMessage') throw Error('confirmation failed');
+    return {};
+  };
+  await assert.rejects(f.app.handleUpdate(message('/next',1,99)), /confirmation failed/);
+  const reopened = await new Store(f.store.dir).init();
+  assert.equal(reopened.state.progress['1'], 1);
+  assert.ok(reopened.state.updates['99']);
+  f.advance(5000);
+  await f.app.handleUpdate(message('/next',1,99));
+  assert.equal(videos, 1);
+  assert.equal((await f.store.snapshot()).progress['1'], 1);
+});
+
+test('library edits wait for in-flight video delivery', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['one','two']; s.verification['1'] = {verified:true,expires_at:1800000000000}; });
+  let release, started;
+  const start = new Promise(resolve => { started = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  f.app.telegram.call = async method => {
+    if (method === 'sendVideo') { started(); await wait; return {message_id:1}; }
+    return {message_id:2};
+  };
+  const delivery = f.app.handleUpdate(message('/next',1,1));
+  await start;
+  const deletion = performAdminAction(f.app, 'delete_video', {video_id:'one'});
+  assert.deepEqual((await f.store.snapshot()).videos, ['one','two']);
+  release();
+  await delivery; await deletion;
+  const state = await f.store.snapshot();
+  assert.deepEqual(state.videos, ['two']);
+  assert.equal(state.progress['1'], 0);
+});
+
+test('admin progress reset waits for in-flight delivery to finish', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['one']; s.progress['1'] = 0; s.verification['1'] = {verified:true,expires_at:1800000000000}; });
+  let release, started;
+  const start = new Promise(resolve => { started = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  f.app.telegram.call = async method => { if (method === 'sendVideo') { started(); await wait; } return {message_id:1}; };
+  const delivery = f.app.handleUpdate(message('/next',1,1));
+  await start;
+  const reset = performAdminAction(f.app, 'reset_user_progress', {user_id:'1'});
+  release();
+  await delivery;
+  assert.equal((await reset).success, true);
+  assert.equal((await f.store.snapshot()).progress['1'], undefined);
+});
+
+test('verified support confirmation is persisted, recoverable and retryable; anonymous IDs are not messaged', async t => {
+  const f = await fixture(t);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  await f.app.handleUpdate(message('/support'));
+  const link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url);
+  let fail = true;
+  f.app.telegram.call = async (method, args) => { f.calls.push({method,args}); if (fail) throw Error('offline'); return {message_id:9}; };
+  let r = await fetch(base + '/support', {method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({name:'Tester',telegramId:'1',category:'other',priority:'normal',subject:'Help',description:'Problem',link:link.searchParams.get('link')})});
+  assert.equal(r.status,201);
+  assert.match(await r.text(), /could not be confirmed/);
+  let ticket = (await new Store(f.store.dir).init()).state.tickets[0];
+  assert.equal(ticket.notifications.user.status,'failed');
+  r = await fetch(base + '/admin/retry-notification', {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:'ticket_id=bad'});
+  assert.equal(r.status,303);
+  r = await fetch(base + '/admin/login', {method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword})});
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  const csrf = (await (await fetch(base + '/admin/api?resource=csrf',{headers:{cookie}})).json()).csrf;
+  r = await fetch(base + '/admin/retry-notification', {method:'POST',headers:{cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:'bad',ticket_id:ticket.ticket_id,kind:'user'})});
+  assert.equal(r.status,403);
+  fail = false;
+  r = await fetch(base + '/admin/retry-notification', {method:'POST',headers:{cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf,ticket_id:ticket.ticket_id,kind:'user'})});
+  assert.equal(r.status,200);
+  ticket = (await f.store.snapshot()).tickets[0];
+  assert.equal(ticket.notifications.user.status,'sent');
+  assert.equal(ticket.notifications.user.attempts,2);
+  assert.equal(f.calls.at(-1).args.chat_id,'1');
+  await f.store.transaction(s => { s.tickets.push({ticket_id:'anonymous',telegram_id:'2',notifications:{user:{recipient:'2',status:'pending',attempts:0}}}); });
+  await assert.rejects(f.app.deliverTicketNotification('anonymous','user'), /verified/);
+  await f.store.transaction(s => { s.tickets[0].notifications.user.status = 'sending'; });
+  assert.equal((await new Store(f.store.dir).init()).state.tickets[0].notifications.user.status,'unknown');
+});
+
+test('broadcast partial delivery persists and interrupted recipients require explicit authorized retry', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.requests = {'1':1,'2':1}; });
+  let fail = true;
+  f.app.telegram.call = async (method,args) => { f.calls.push({method,args}); if (fail && args.chat_id === '2') throw Error('offline'); return {message_id:1}; };
+  const result = await performAdminAction(f.app,'broadcast_message',{message:'hello'});
+  assert.deepEqual([result.sent,result.failed],[1,1]);
+  let saved = (await new Store(f.store.dir).init()).state.broadcasts[0];
+  assert.deepEqual(saved.recipients.map(r => r.status),['sent','failed']);
+  await f.store.transaction(s => { s.broadcasts[0].recipients[1].status = 'sending'; });
+  const reopened = await new Store(f.store.dir).init();
+  assert.equal(reopened.state.broadcasts[0].recipients[1].status,'unknown');
+  const restarted = new App(reopened, f.app.telegram, f.app.shortener, f.config, f.app.clock);
+  const server = createServer(restarted,f.config);
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let response = await fetch(base + '/admin/login',{method:'POST',redirect:'manual',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({username:f.config.adminUsername,password:f.config.adminPassword})});
+  const cookie = response.headers.get('set-cookie').split(';')[0];
+  const csrf = (await (await fetch(base + '/admin/api?resource=csrf',{headers:{cookie}})).json()).csrf;
+  response = await fetch(base + '/admin?view=tools',{headers:{cookie}});
+  assert.match(await response.text(), /Retry recipient/);
+  const retry = (tokenValue) => fetch(base + '/admin/retry-broadcast',{method:'POST',headers:{cookie,'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({csrf:tokenValue,broadcast_id:result.broadcast_id,user_id:'2'})});
+  response = await retry('bad'); assert.equal(response.status,403);
+  fail = false;
+  response = await retry(csrf); assert.equal(response.status,200);
+  saved = (await reopened.snapshot()).broadcasts[0];
+  assert.equal(saved.recipients[1].status,'sent');
+  assert.equal(saved.recipients[1].attempts,2);
+  response = await retry(csrf); assert.equal(response.status,400);
+});
+
+test('verification link GET does not activate access until an explicit valid POST', async t => {
+  const f = await fixture(t);
+  await f.app.handleUpdate(message('/start'));
+  const link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + link.pathname + link.search);
+  assert.equal(r.status,200);
+  assert.equal(r.headers.get('cache-control'),'no-store');
+  assert.match(await r.text(), /Confirm verification/);
+  assert.equal(await f.app.verified('1'),false);
+  r = await fetch(base + '/verification',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({user:'1',token:'wrong'})});
+  assert.equal(r.status,403);
+  assert.equal(await f.app.verified('1'),false);
+  r = await fetch(base + '/verification',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({user:link.searchParams.get('user'),token:link.searchParams.get('token')})});
+  assert.equal(r.status,200);
+  assert.equal(await f.app.verified('1'),true);
+});
+
+test('health is non-sensitive liveness and malformed webhook bodies return client errors', async t => {
+  const f = await fixture(t);
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/healthz');
+  assert.deepEqual(await r.json(), {status:'ok'});
+  const headers = {'content-type':'application/json','x-telegram-bot-api-secret-token':f.config.webhookSecret};
+  r = await fetch(base + '/webhook',{method:'POST',headers,body:'{'});
+  assert.equal(r.status,400);
+  r = await fetch(base + '/webhook',{method:'POST',headers,body:'[]'});
+  assert.equal(r.status,400);
+  r = await fetch(base + '/webhook',{method:'POST',headers,body:JSON.stringify({payload:'x'.repeat(66000)})});
+  assert.equal(r.status,413);
+  r = await fetch(base + '/webhook',{method:'POST',headers:{'content-type':'text/plain','x-telegram-bot-api-secret-token':f.config.webhookSecret},body:'unsupported'});
+  assert.equal(r.status,415);
+  assert.equal(f.calls.length,0);
+});
