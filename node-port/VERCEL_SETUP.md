@@ -30,7 +30,7 @@ Secrets must consist of letters, digits, `_` or `-` where required. `CHANNEL_ID`
 
 ## After deployment, only when explicitly authorized
 
-1. Verify HTTPS `/healthz`; it checks only HTTP liveness, not the database, scheduler or external services. Protect `/admin` with additional Vercel/network access controls, not just its password. Persistent admin sessions and rate-limit records are stored in PostgreSQL.
+1. Verify HTTPS `/healthz`; it exercises service initialization, including database connection and schema setup, but not the scheduler or external services. Protect `/admin` with additional Vercel/network access controls, not just its password. Persistent admin sessions and rate-limit records are stored in PostgreSQL.
 2. Configure the external scheduler to call `https://YOUR-VERCEL-DOMAIN/api/cron` with the bearer header. Keep `CRON_SECRET` out of URLs and logs.
 3. Register the webhook for a **separate staging bot** only after the service is reachable, using the documented `scripts/register-webhook.js --confirm` with the matching private environment. This replaces that bot's existing webhook.
 4. Add video IDs belonging to that bot through `/admin` or send videos from the configured admin account. Test verification, channel membership, video delivery, deletion, support and restart behavior with a staging user.
