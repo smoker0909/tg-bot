@@ -127,6 +127,16 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
 .confirm-dialog .modal-body{text-align:center}.confirm-dialog p{margin-bottom:1.5rem;color:var(--muted-strong)}.confirm-dialog .modal-footer{justify-content:center}
 .table-skeleton td{height:48px}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}.pulse{animation:pulse 1.5s ease-in-out infinite}
+.tabs{display:flex;gap:.4rem;flex-wrap:wrap;padding:.75rem 1.25rem;border-bottom:1px solid var(--border);background:var(--bg)}
+.tab{display:inline-flex;align-items:center;gap:.35rem;padding:.4rem .8rem;border-radius:999px;font-size:.78rem;font-weight:600;border:1px solid var(--border);background:var(--card);color:var(--muted);white-space:nowrap}
+.tab:hover{color:var(--fg);border-color:var(--border-strong)}
+.tab.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.tab.tab-add{border-style:dashed;color:var(--accent)}
+.check-row{display:flex;align-items:center;gap:.55rem;text-transform:none;letter-spacing:0;font-size:.87rem;font-weight:500;color:var(--fg);margin:0 0 .45rem;cursor:pointer}
+.check-row input{width:auto;margin:0;accent-color:var(--accent)}
+.vid-cell{display:flex;flex-direction:column;gap:.25rem;max-width:420px}
+.vid-cell code{font-size:.72rem;word-break:break-all;word-break:break-all}
+.vid-cap{font-size:.75rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:380px}
 </style></head><body>
 <div class="overlay" id="overlay" onclick="closeSidebar()"></div>
 <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main navigation">
@@ -140,9 +150,23 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
 </div>
 <div class="modal-overlay" id="addVideoModal" style="display:none">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addVideoTitle">
-    <div class="modal-header"><h3 class="modal-title" id="addVideoTitle">Add Video ID</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
-    <div class="modal-body"><div class="form-group"><label for="newVideoId">Telegram file_id</label><input type="text" id="newVideoId" placeholder="Paste Telegram file_id" autocomplete="off"></div></div>
+    <div class="modal-header"><h3 class="modal-title" id="addVideoTitle">Add &amp; Post Videos</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group"><label for="newVideoIds">Video file IDs (one per line)</label><textarea id="newVideoIds" rows="4" placeholder="Paste Telegram video file_id&#10;Optional per line: file_id | thumb_file_id | caption"></textarea><p style="margin:.4rem 0 0;font-size:.75rem;color:var(--muted)">Videos posted in the setup channel are added automatically with thumbnail and caption.</p></div>
+      <div class="form-group"><label>Post to channels</label><div id="addVideoChannels"></div><p id="addVideoChannelsEmpty" style="display:none;margin:0;font-size:.8rem;color:var(--muted)">No channels yet. Add a channel first.</p></div>
+    </div>
     <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="primary" id="confirmAddVideo">Add</button></div>
+  </div>
+</div>
+<div class="modal-overlay" id="postVideoModal" style="display:none">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="postVideoTitle">
+    <div class="modal-header"><h3 class="modal-title" id="postVideoTitle">Post Video to Channels</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
+    <div class="modal-body">
+      <div class="form-group"><label>Video</label><code id="postVideoFileId" style="display:block;padding:.5rem;word-break:break-all;font-size:.75rem"></code></div>
+      <div class="form-group"><label>Select channels</label><div id="postVideoChannels"></div></div>
+      <p style="margin:0;font-size:.78rem;color:var(--muted)">Each channel gets its own post with a play link. You can select one or several channels.</p>
+    </div>
+    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="primary" id="confirmPostVideo">Post</button></div>
   </div>
 </div>
 <div class="modal-overlay" id="deleteVideoModal" style="display:none">
@@ -179,10 +203,9 @@ const views = [
   {id:'support',label:'Support',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'},
   {id:'logs',label:'Logs',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>'},
   {id:'channel',label:'Channel',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>'},
-  {id:'channels',label:'Media Channels',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>'},
   {id:'settings',label:'Settings',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'}
 ];
-let deleteVideoId = null, resetUserId = null;
+let deleteVideoId = null, resetUserId = null, postVideoId = null;
 
 function $(sel, ctx=document){ return ctx.querySelector(sel) }
 function $$(sel, ctx=document){ return [...ctx.querySelectorAll(sel)] }
@@ -266,7 +289,6 @@ async function loadView(view){
       case 'support': await loadSupport(); break;
       case 'logs': await loadLogs(); break;
       case 'channel': await loadChannel(); break;
-      case 'channels': await loadChannels(); break;
       case 'settings': await loadSettings(); break;
     }
   }catch(e){
@@ -314,40 +336,83 @@ async function loadDashboard(){
   });
 }
 
+let videoChannelFilter = '';
+function channelCheckboxes(channels, selected){
+  return channels.map(c => '<label class="check-row"><input type="checkbox" value="'+escapeHtml(c.id)+'"'+(selected.includes(c.id)?' checked':'')+'><span>'+escapeHtml(c.title||c.id)+' <code style="font-size:.7rem">'+escapeHtml(c.id)+'</code></span></label>').join('');
+}
 async function loadVideos(){
-  const data = await api('videos?page='+currentPage+'&limit='+pageSize);
+  const [data, chData] = await Promise.all([api('videos?page='+currentPage+'&limit='+pageSize), api('media-channels')]);
   if(!data) return;
-  const videos = data.videos || [], check = data.last_check || null;
-  const channelsData = await api('media-channels') || { channels: [], active_video: '' };
-  const rows = videos.map((v, i) => {
+  const items = data.items || [], check = data.last_check || null;
+  const channels = (chData && chData.channels) || [];
+  if(videoChannelFilter && !channels.some(c => c.id === videoChannelFilter)) videoChannelFilter = '';
+  const visible = items.filter(it => !videoChannelFilter || (it.posts||[]).some(p => p.channel_id === videoChannelFilter));
+  const rows = visible.map((it, i) => {
     const idx = (currentPage-1)*pageSize + i + 1;
-    const active = channelsData.active_video === v;
-    return '<tr><td>'+idx+'</td><td><div style="display:flex;flex-direction:column;gap:.35rem"><code class="code" style="font-size:.75rem;word-break:break-all">'+escapeHtml(v)+'</code>'+(active?'<span class="badge badge-success" style="width:fit-content">Active on media channels</span>':'')+'</div></td><td><div class="actions-cell">'+(active?'<button class="icon-btn" disabled title="Currently active">▶</button>':'<button class="primary" style="padding:.35rem .7rem;font-size:.75rem" data-activate="'+escapeHtml(v)+'">Post to channels</button>')+'<button class="icon-btn danger" data-delete="'+escapeHtml(v)+'" title="Delete" aria-label="Delete video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button></div></td></tr>';
+    const badges = (it.posts||[]).map(p => {
+      const ch = channels.find(c => c.id === p.channel_id);
+      return '<a class="badge badge-info" style="text-decoration:none" target="_blank" rel="noopener" href="'+escapeHtml(p.link||'#')+'" title="'+escapeHtml(p.link||'')+'">'+escapeHtml((ch && (ch.title||ch.id)) || p.channel_id)+'</a>';
+    }).join(' ');
+    const cap = it.caption ? '<span class="vid-cap" title="'+escapeHtml(it.caption)+'">'+escapeHtml(it.caption)+'</span>' : '';
+    return '<tr><td>'+idx+'</td><td><div class="vid-cell"><code>'+escapeHtml(it.file_id)+'</code>'+(it.thumb?'<span class="badge badge-success" style="width:fit-content">Thumbnail</span>':'')+cap+'</div></td><td>'+(badges||'<span style="color:var(--muted);font-size:.78rem">Not posted</span>')+'</td><td><div class="actions-cell"><button class="primary" style="padding:.35rem .7rem;font-size:.75rem" data-post="'+escapeHtml(it.file_id)+'">Post…</button><button class="icon-btn danger" data-delete="'+escapeHtml(it.file_id)+'" title="Delete" aria-label="Delete video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button></div></td></tr>';
   }).join('');
+  const tabs = '<button class="tab'+(!videoChannelFilter?' active':'')+'" data-tab="">All</button>' + channels.map(c => '<button class="tab'+(videoChannelFilter===c.id?' active':'')+'" data-tab="'+escapeHtml(c.id)+'">'+escapeHtml(c.title||c.id)+'</button>').join('') + '<button class="tab tab-add" id="addChannelTab">+ Add Channel</button>';
   const checkHtml = check ? '<div class="card" style="margin:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
   $('#app').innerHTML =
-    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos • Post to channel or add manually</p></div><button class="primary" id="addVideoBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add Video ID</button></div>' +
+    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos • Pick a channel category to filter, then post videos to one or more channels</p></div><button class="primary" id="addVideoBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add Videos</button></div>' +
+    '<div class="tabs" id="channelTabs">'+tabs+'</div>' +
     '<div class="card-body" style="padding:0">'+checkHtml+
-    (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>File ID</th><th style="width:60px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">No videos yet</h3><p style="margin:0 0 1rem;color:var(--muted)">Post a video to the private channel or add a file ID manually.</p><button class="primary" id="addVideoBtn2"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add First Video</button></div>')+
+    (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>Video</th><th>Posted Channels</th><th style="width:150px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">'+(videoChannelFilter?'No videos in this channel':'No videos yet')+'</h3><p style="margin:0 0 1rem;color:var(--muted)">Post a video to the setup channel or add file IDs with the Add Videos button.</p><button class="primary" id="addVideoBtn2">Add First Video</button></div>')+
     '</div></div>';
   const pag = renderPagination(data.total||0, loadVideos);
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
   setupModals();
-  $('#addVideoBtn')?.addEventListener('click', () => $('#addVideoModal').style.display = 'flex');
-  $('#addVideoBtn2')?.addEventListener('click', () => $('#addVideoModal').style.display = 'flex');
-  $$('button[data-delete]').forEach(btn => btn.addEventListener('click', () => { deleteVideoId = btn.dataset.delete; $('#deleteVideoId').textContent = deleteVideoId; $('#deleteVideoModal').style.display = 'flex'; }));
-  $$('button[data-activate]').forEach(btn => btn.addEventListener('click', async () => {
-    const id = btn.dataset.activate; btn.disabled = true; btn.textContent = 'Posting…';
-    const res = await api('set-active-video', { method: 'POST', body: JSON.stringify({ video_id: id }) });
-    if(res && res.success){ showToast('Posted to '+(Object.keys(res.posted||{}).length)+' channel(s)', 'success'); } else if(res){ showToast(res.message || 'Posting failed', 'error'); }
-    loadVideos();
+  $$('#channelTabs button[data-tab]').forEach(btn => btn.addEventListener('click', () => { videoChannelFilter = btn.dataset.tab || ''; currentPage = 1; loadVideos(); }));
+  $('#addChannelTab')?.addEventListener('click', () => { $('#addChannelModal').style.display = 'flex'; });
+  const openAddModal = () => { $('#addVideoChannels').innerHTML = channelCheckboxes(channels, videoChannelFilter?[videoChannelFilter]:[]); $('#addVideoChannelsEmpty').style.display = channels.length ? 'none' : 'block'; $('#addVideoModal').style.display = 'flex'; };
+  $('#addVideoBtn')?.addEventListener('click', openAddModal);
+  $('#addVideoBtn2')?.addEventListener('click', openAddModal);
+  $$('button[data-post]').forEach(btn => btn.addEventListener('click', () => {
+    const id = btn.dataset.post; const item = items.find(x => x.file_id === id);
+    postVideoId = id; $('#postVideoFileId').textContent = id;
+    const posted = (item && item.posts || []).map(p => p.channel_id);
+    $('#postVideoChannels').innerHTML = channelCheckboxes(channels, posted);
+    $('#postVideoModal').style.display = 'flex';
   }));
+  $$('button[data-delete]').forEach(btn => btn.addEventListener('click', () => { deleteVideoId = btn.dataset.delete; $('#deleteVideoId').textContent = deleteVideoId; $('#deleteVideoModal').style.display = 'flex'; }));
   $('#confirmAddVideo').addEventListener('click', async () => {
-    const id = $('#newVideoId').value.trim(); if(!id) return showToast('Enter a file ID', 'error');
+    const lines = $('#newVideoIds').value.split('\\n').map(l => l.trim()).filter(Boolean);
+    if(!lines.length) return showToast('Enter at least one file ID', 'error');
+    const channelIds = $$('#addVideoChannels input:checked').map(i => i.value);
     const btn = $('#confirmAddVideo'); btn.disabled = true; btn.textContent = 'Adding…';
-    const res = await api('add-video', { method: 'POST', body: JSON.stringify({ video_id: id }) });
-    if(res && res.success){ showToast('Video added to library', 'success'); $('#addVideoModal').style.display = 'none'; $('#newVideoId').value = ''; loadVideos(); }
+    let ok = 0, fail = 0, lastErr = '';
+    for(const line of lines){
+      const parts = line.split('|');
+      const video_id = parts[0].trim(), thumb = (parts[1]||'').trim(), caption = (parts[2]||'').trim();
+      const res = await api('add-video', { method: 'POST', body: JSON.stringify({ video_id, thumb, caption, channel_ids: channelIds }) });
+      if(res && res.success) ok++; else { fail++; lastErr = (res && res.message) || lastErr; }
+    }
+    showToast(ok+' video(s) processed'+(fail?', '+fail+' failed':'')+(lastErr?': '+lastErr:''), fail?'error':'success');
     btn.disabled = false; btn.textContent = 'Add';
+    if(ok){ $('#addVideoModal').style.display = 'none'; $('#newVideoIds').value = ''; loadVideos(); }
+  });
+  $('#confirmPostVideo').addEventListener('click', async () => {
+    if(!postVideoId) return;
+    const channelIds = $$('#postVideoChannels input:checked').map(i => i.value);
+    if(!channelIds.length) return showToast('Select at least one channel', 'error');
+    const btn = $('#confirmPostVideo'); btn.disabled = true; btn.textContent = 'Posting…';
+    const res = await api('post-video', { method: 'POST', body: JSON.stringify({ video_ids: [postVideoId], channel_ids: channelIds }) });
+    if(res && res.success) showToast('Posted to '+channelIds.length+' channel(s)', 'success'); else if(res) showToast(res.message || 'Posting failed', 'error');
+    btn.disabled = false; btn.textContent = 'Post';
+    if(res && res.success){ $('#postVideoModal').style.display = 'none'; loadVideos(); }
+  });
+  $('#confirmAddChannel')?.addEventListener('click', async () => {
+    const id = $('#newChannelId').value.trim(); if(!id) return showToast('Enter a channel ID', 'error');
+    const title = $('#newChannelTitle').value.trim();
+    const btn = $('#confirmAddChannel'); btn.disabled = true; btn.textContent = 'Adding…';
+    const res = await api('add-channel', { method: 'POST', body: JSON.stringify({ channel_id: id, title }) });
+    if(res && res.success){ showToast('Channel added', 'success'); $('#addChannelModal').style.display = 'none'; $('#newChannelId').value=''; $('#newChannelTitle').value=''; loadVideos(); }
+    btn.disabled = false; btn.textContent = 'Add Channel';
   });
   $('#confirmDeleteVideo').addEventListener('click', async () => {
     if(!deleteVideoId) return;
@@ -457,38 +522,6 @@ async function loadChannel(){
     if(res) showToast('Webhook registered: '+res.url, 'success');
     btn.disabled = false; btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>Register/Update Webhook';
     if(res) loadChannel();
-  });
-}
-
-async function loadChannels(){
-  const data = await api('media-channels');
-  if(!data) return;
-  const channels = data.channels || [], active = data.active_video || '';
-  const rows = channels.map(c => '<tr><td><code>'+escapeHtml(c.id)+'</code></td><td>'+escapeHtml(c.title||'—')+'</td><td>'+formatRelative(c.added_at)+'</td><td><button class="icon-btn danger" data-remove-channel="'+escapeHtml(c.id)+'" title="Remove" aria-label="Remove channel">✕</button></td></tr>').join('');
-  const activeMsg = data.active_messages || {};
-  const activeRows = Object.entries(activeMsg).map(([id, info]) => '<tr><td><code>'+escapeHtml(id)+'</code></td><td>'+escapeHtml(String(info.video_id||'').slice(0,30))+'…</td><td><a href="'+escapeHtml(info.link||'#')+'" target="_blank" rel="noopener">Open link</a></td><td>'+formatRelative(info.posted_at)+'</td></tr>').join('');
-  $('#app').innerHTML =
-    '<div class="content-grid">' +
-      '<section class="card"><div class="card-header"><div><h2 class="card-title">Media Channels</h2><p class="card-subtitle">'+(channels.length)+' extra channels • main channel '+(config.channelId||'not set')+' is always included</p></div><button class="primary" id="addChannelBtn">+ Add Channel</button></div>' +
-      '<div class="card-body" style="padding:0">'+(rows?'<div class="data-table-container"><table><thead><tr><th>Channel ID</th><th>Label</th><th>Added</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="empty"><div class="empty-icon">📡</div><h3 style="margin:0 0 .5rem">No extra channels</h3><p style="margin:0;color:var(--muted)">Add channels where the active video will be posted with a play link.</p></div>')+'</div></section>' +
-      '<section class="card"><div class="card-header"><h2 class="card-title">Active Video Post</h2></div><div class="card-body">'+(active?'<p style="margin:0 0 .75rem">Active video: <code>'+escapeHtml(active)+'</code></p>':'<p style="margin:0 0 .75rem;color:var(--muted)">No active video. Pick one in Videos.</p>')+
-      (activeRows?'<div class="data-table-container"><table><thead><tr><th>Channel</th><th>Video</th><th>Link</th><th>Posted</th></tr></thead><tbody>'+activeRows+'</tbody></table></div>':'')+
-      '<p style="margin:1rem 0 0;color:var(--muted);font-size:.8rem">Bot needs admin rights in each channel to post and delete messages. Only one active video plays at a time; selecting a new one removes previous posts.</p></div></section>' +
-    '</div>';
-  setupModals();
-  $('#addChannelBtn')?.addEventListener('click', () => $('#addChannelModal').style.display = 'flex');
-  $$('button[data-remove-channel]').forEach(btn => btn.addEventListener('click', async () => {
-    if(!confirm('Remove channel '+btn.dataset.removeChannel+'?')) return;
-    const res = await api('remove-channel', { method: 'POST', body: JSON.stringify({ channel_id: btn.dataset.removeChannel }) });
-    if(res && res.success){ showToast('Channel removed', 'success'); loadChannels(); }
-  }));
-  $('#confirmAddChannel')?.addEventListener('click', async () => {
-    const id = $('#newChannelId').value.trim(); if(!id) return showToast('Enter a channel ID', 'error');
-    const title = $('#newChannelTitle').value.trim();
-    const btn = $('#confirmAddChannel'); btn.disabled = true; btn.textContent = 'Adding…';
-    const res = await api('add-channel', { method: 'POST', body: JSON.stringify({ channel_id: id, title }) });
-    if(res && res.success){ showToast('Channel added', 'success'); $('#addChannelModal').style.display = 'none'; $('#newChannelId').value=''; $('#newChannelTitle').value=''; loadChannels(); }
-    btn.disabled = false; btn.textContent = 'Add Channel';
   });
 }
 
