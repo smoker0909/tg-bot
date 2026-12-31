@@ -31,7 +31,7 @@ async function initialize() {
   try { db = new URL(raw); } catch { throw new Error('DATABASE_URL required'); }
   if (!['postgres:', 'postgresql:'].includes(db.protocol) || !db.hostname || !db.username || !db.password) throw new Error('Invalid DATABASE_URL');
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(secret)) throw new Error('CRON_SECRET must contain 32–256 letters, digits, underscore or hyphen');
-  // Avoid connection-string SSL parameters overriding the verified TLS setting.
+  // Avoid connection-string TLS parameters overriding the verified TLS setting.
   for (const key of ['sslmode','sslcert','sslkey','sslrootcert','channel_binding']) db.searchParams.delete(key);
   const { Pool } = await import('pg');
   const pool = new Pool({ connectionString:db.href, ssl:{rejectUnauthorized:true}, max:4, connectionTimeoutMillis:10000, idleTimeoutMillis:10000 });
