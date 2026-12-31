@@ -14,7 +14,17 @@ export function createVercelHandler(app, config, cronSecret) {
       try {
         if (req.method === 'GET') {
           const [me, webhook] = await Promise.all([app.telegram.call('getMe'), app.telegram.call('getWebhookInfo')]);
-          res.statusCode = 200; res.setHeader('content-type', 'application/json; charset=utf-8'); return res.end(JSON.stringify({ me, webhook }));
+          let channel;
+          if (config.channelId) {
+            try {
+              const chat = await app.telegram.call('getChat', { chat_id: config.channelId });
+              const member = await app.telegram.call('getChatMember', { chat_id: config.channelId, user_id: me.id });
+              channel = { id: chat.id, type: chat.type, title: chat.title, username: chat.username, bot_status: member.status, bot_is_member: member.is_member ?? null, can_post_messages: member.can_post_messages ?? null };
+            } catch (e) {
+              channel = { error: `${e?.name || 'Error'}: ${String(e?.message || e).slice(0, 200)}` };
+            }
+          }
+          res.statusCode = 200; res.setHeader('content-type', 'application/json; charset=utf-8'); return res.end(JSON.stringify({ me, webhook, channel }));
         }
         if (req.method === 'POST') {
           if (url.searchParams.get('confirm') !== '1') { res.statusCode = 400; return res.end('Confirmation required'); }
