@@ -165,7 +165,7 @@ function renderSidebar(){
   const nav = $('#sidebarNav');
   nav.innerHTML = views.map((v,i) => {
     const active = v.id === currentView ? ' active' : '';
-    return '<a href="#'+v.id+'" class="nav-item'+active+'" data-view="'+v.id+'" onclick="event.preventDefault(); navigate(\''+v.id+'\')">'+v.icon+'<span>'+escapeHtml(v.label)+'</span></a>';
+    return '<a href="#'+v.id+'" class="nav-item'+active+'" data-view="'+v.id+'" onclick="event.preventDefault(); navigate(\\''+v.id+'\\')">'+v.icon+'<span>'+escapeHtml(v.label)+'</span></a>';
   }).join('');
 }
 
