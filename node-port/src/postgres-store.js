@@ -37,13 +37,19 @@ export class PostgresStore {
       throw e;
     } finally { client.release(); }
   }
-  async withLock(name, fn) {
+  async withLock(name, fn, { waitMs = 8000 } = {}) {
     const client = await this.pool.connect();
     let locked = false;
     try {
-      const result = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`node-port:${name}`]);
-      locked = result.rows[0].locked;
-      if (!locked) throw new Error('Operation busy; retry later');
+      const deadline = Date.now() + waitMs;
+      while (!locked) {
+        const result = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`node-port:${name}`]);
+        locked = result.rows[0].locked;
+        if (!locked) {
+          if (Date.now() >= deadline) throw new Error('Operation busy; retry later');
+          await new Promise(resolve => setTimeout(resolve, 150));
+        }
+      }
       return await fn();
     } finally {
       let releaseError;
