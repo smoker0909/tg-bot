@@ -13,7 +13,11 @@ export function createVercelHandler(app, config, cronSecret) {
       if (req.method !== 'GET') { res.statusCode = 405; return res.end('Method not allowed'); }
       if (!equal(req.headers.authorization, `Bearer ${cronSecret}`)) { res.statusCode = 401; return res.end('Unauthorized'); }
       try { await runServerlessJobs(app); res.statusCode = 200; return res.end('OK'); }
-      catch { res.statusCode = 503; return res.end('Job failed or busy'); }
+      catch (e) {
+        const message = String(e?.message || e).replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[redacted database URL]').slice(0, 500);
+        console.error('Cron job failed:', e?.code || e?.name || 'Error', message);
+        res.statusCode = 503; return res.end('Job failed or busy');
+      }
     }
     return new Promise(resolve => {
       res.once('finish', resolve);
