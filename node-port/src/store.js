@@ -4,9 +4,10 @@ import path from 'node:path';
 export const initialState = () => ({
   videos: [], progress: {}, requests: {}, verification: {}, premium: {},
   tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {},
-  channels: [], videoMeta: {}, videoLinks: {}, activeVideo: '', activeMessages: {}, playLinks: {}
+  channels: [], videoMeta: {}, videoLinks: {}, activeVideo: '', activeMessages: {}, playLinks: {},
+  channelPosts: {}, controlPosts: {}, pending: {}
 });
-const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks'];
+const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks','channelPosts','controlPosts','pending'];
 const arrays = ['videos','tickets','broadcasts','queue','logs','channels'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -23,6 +24,9 @@ export function validateState(state) {
   if (state.videoLinks && Object.values(state.videoLinks).some(v => typeof v !== 'string')) throw new Error('Invalid state field: videoLinks');
   if (state.activeMessages && Object.values(state.activeMessages).some(v => !isRecord(v))) throw new Error('Invalid state field: activeMessages');
   if (state.playLinks && Object.values(state.playLinks).some(v => !isRecord(v) || !Number.isFinite(v.expires_at))) throw new Error('Invalid state field: playLinks');
+  if (state.channelPosts && Object.values(state.channelPosts).some(v => !Array.isArray(v))) throw new Error('Invalid state field: channelPosts');
+  if (state.controlPosts && Object.values(state.controlPosts).some(v => !isRecord(v))) throw new Error('Invalid state field: controlPosts');
+  if (state.pending && Object.values(state.pending).some(v => !isRecord(v))) throw new Error('Invalid state field: pending');
   if (state.activeVideo != null && typeof state.activeVideo !== 'string') throw new Error('Invalid state field: activeVideo');
   for (const name of ['progress','requests','dailyVideos']) {
     if (state[name] && Object.values(state[name]).some(v => !count(v))) throw new Error(`Invalid state field: ${name}`);
