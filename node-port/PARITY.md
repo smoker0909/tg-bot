@@ -1,6 +1,6 @@
 # PHP feature parity and gaps
 
-This table describes source inspection and implementation. Offline mocked tests passed as documented in README; live integrations have not been verified. The Node application is a rewrite: routes, data formats, text and UI differ.
+This table describes the standalone Node implementation. The Vercel adaptation has offline mocked tests only; see VERCEL_SETUP.md for its differences and limitations. Live integrations have not been verified. The Node application is a rewrite: routes, data formats, text and UI differ.
 
 | PHP area / feature | Node status | Differences or remaining gap |
 | --- | --- | --- |

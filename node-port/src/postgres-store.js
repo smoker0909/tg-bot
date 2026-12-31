@@ -1,0 +1,58 @@
+import { initialState, validateState } from './store.js';
+
+// The single JSON row retains the existing schema while PostgreSQL serializes
+// updates across serverless instances. This is not intended for large datasets.
+export class PostgresStore {
+  constructor(pool) { this.pool = pool; }
+  async init() {
+    await this.pool.query('CREATE TABLE IF NOT EXISTS bot_state (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)');
+    await this.pool.query('INSERT INTO bot_state (id, data) VALUES (1, $1::jsonb) ON CONFLICT (id) DO NOTHING', [JSON.stringify(initialState())]);
+    await this.snapshot();
+    return this;
+  }
+  async snapshot() {
+    const result = await this.pool.query('SELECT data FROM bot_state WHERE id = 1');
+    if (!result.rows[0]) throw new Error('Bot state missing');
+    validateState(result.rows[0].data);
+    const state = { ...initialState(), ...result.rows[0].data };
+    validateState(state);
+    return structuredClone(state);
+  }
+  async transaction(fn) {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query('SELECT data FROM bot_state WHERE id = 1 FOR UPDATE');
+      if (!result.rows[0]) throw new Error('Bot state missing');
+      validateState(result.rows[0].data);
+      const state = { ...initialState(), ...result.rows[0].data };
+      validateState(state);
+      const value = await fn(state);
+      validateState(state);
+      await client.query('UPDATE bot_state SET data = $1::jsonb WHERE id = 1', [JSON.stringify(state)]);
+      await client.query('COMMIT');
+      return value;
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally { client.release(); }
+  }
+  async withLock(name, fn) {
+    const client = await this.pool.connect();
+    let locked = false;
+    try {
+      const result = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`node-port:${name}`]);
+      locked = result.rows[0].locked;
+      if (!locked) throw new Error('Operation busy; retry later');
+      return await fn();
+    } finally {
+      let releaseError;
+      if (locked) {
+        try { await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`node-port:${name}`]); }
+        catch (e) { releaseError = e; }
+      }
+      // Destroy a connection whose session lock might not have been released.
+      client.release(releaseError);
+    }
+  }
+}

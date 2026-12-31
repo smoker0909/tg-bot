@@ -3,9 +3,9 @@ import path from 'node:path';
 
 export const initialState = () => ({
   videos: [], progress: {}, requests: {}, verification: {}, premium: {},
-  tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}
+  tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {}
 });
-const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos'];
+const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits'];
 const arrays = ['videos','tickets','broadcasts','queue','logs'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;

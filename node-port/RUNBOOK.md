@@ -2,6 +2,8 @@
 
 This is preparation guidance, not a claim of production readiness. No deployment or live test was performed.
 
+This runbook covers the standalone JSON mode. For the separate, untested Vercel/PostgreSQL adaptation see `VERCEL_SETUP.md`; the local file lock and backup steps do not apply there.
+
 ## 1. Configure privately
 
 - Use a supported Node.js runtime and a process supervisor. Supply variables through the host's secret/environment mechanism; `.env.example` is documentation and is **not** auto-loaded. Replace all placeholders. Do not put real credentials in the repository, shell history, screenshots, URLs in logs, or support tickets.
@@ -18,7 +20,7 @@ This is preparation guidance, not a claim of production readiness. No deployment
 
 ## 3. Start, proxy and webhook
 
-- Run `node src/server.js` under the supervisor, with one worker and the persistent data volume. Terminate using the supervisor's graceful SIGTERM/SIGINT and allow active requests and scheduled jobs to finish before restart. Login sessions are in memory and disappear at restart.
+- Run `node src/server.js` under the supervisor, with one worker and the persistent data volume. Terminate using the supervisor's graceful SIGTERM/SIGINT and allow active requests and scheduled jobs to finish before restart. Login sessions are stored in the private state file and expire after eight hours.
 - A clean shutdown removes `DATA_DIR/.instance.lock`. A crash or forced termination can leave it behind. If startup reports a lock, first verify through the host/supervisor that **no process on any host** can still access that data directory. Only then inspect and remove the lock directory and its `owner.json` as an explicit operator recovery step. Do not automatically delete locks, and do not treat the recorded PID as conclusive proof.
 - Terminate TLS at a trusted HTTPS reverse proxy and forward to the private listener. Protect `/admin` with network restrictions in addition to login; configure proxy-level request limits and monitor errors, storage, and queue growth. Do not make the data directory or backups web-accessible.
 - `GET /healthz` reports only that the HTTP handler is responding; it does not test readiness, external APIs, scheduler progress or whether the data directory remains writable. Monitor those separately.

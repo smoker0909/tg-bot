@@ -7,7 +7,7 @@ const hidden = (name, value) => `<input type="hidden" name="${name}" value="${es
 const empty = text => `<p>${esc(text)}</p>`;
 const row = (label, value) => `<dt>${esc(label)}</dt><dd>${esc(value ?? '')}</dd>`;
 
-export function renderAdminView(view, s, csrf, now = Date.now()) {
+export function renderAdminView(view, s, csrf, now = Date.now(), config = {}) {
   if (view === 'dashboard') {
     const stats = legacyStats(s), today = new Date(now).toISOString().slice(0, 10);
     return `<h2>Dashboard</h2><dl>${row('Videos', stats.total_videos)}${row('Users with progress', stats.total_users)}${row('Average progress (videos)', stats.average_progress)}${row('Videos delivered today (UTC)', s.dailyVideos?.[today] || 0)}${row('Pending deletions', s.queue.length)}${row('Support tickets', s.tickets.length)}</dl><p><a href="/admin?view=logs">View recent activity</a></p>`;
@@ -24,7 +24,8 @@ export function renderAdminView(view, s, csrf, now = Date.now()) {
     const health = videoHealth(s.videos);
     const check = s.videoCheck ? `<h3>Last sample</h3><p>Checked ${esc(s.videoCheck.checked_at)}. A failed check is unknown, not proof of an invalid ID.</p><ul>${s.videoCheck.results.map(r => `<li><code>${esc(r.file_id)}</code>: ${esc(r.result)}</li>`).join('')}</ul>` : '';
     const videos = s.videos.map((v, i) => `<tr><td>${i + 1}</td><td><code>${esc(v)}</code></td><td>${legacyPatternMatches(v) ? 'Legacy pattern match' : 'Other pattern'}</td><td>${form('/admin/delete-video',csrf,hidden('video_id',v),'Delete video')}</td></tr>`).join('');
-    return `<h2>Videos</h2><p>${health.total} IDs; ${health.legacy_pattern_matching} match the legacy heuristic. Pattern matching does not establish validity.</p>${form('/admin/check-videos',csrf,'<label>Sample first <input type="number" name="limit" value="5" min="1" max="10" required> IDs using Telegram getFile</label>','Check sample')}${check}<h3>Add video</h3>${form('/admin/add-video',csrf,'<label>Telegram file ID <input name="video_id" maxlength="1024" required></label>','Add video')}<h3>Library</h3><p>Deleting an ID changes library order and adjusts saved progress.</p>${videos ? `<table><thead><tr><th>#</th><th>File ID</th><th>Pattern</th><th>Action</th></tr></thead><tbody>${videos}</tbody></table>` : empty('No videos in the library.')}`;
+    const sampleLimit = config.serverless ? 2 : 10;
+    return `<h2>Videos</h2><p>${health.total} IDs; ${health.legacy_pattern_matching} match the legacy heuristic. Pattern matching does not establish validity.</p>${form('/admin/check-videos',csrf,`<label>Sample first <input type="number" name="limit" value="${config.serverless ? 2 : 5}" min="1" max="${sampleLimit}" required> IDs using Telegram getFile</label>`,'Check sample')}${check}<h3>Add video</h3>${form('/admin/add-video',csrf,'<label>Telegram file ID <input name="video_id" maxlength="1024" required></label>','Add video')}<h3>Library</h3><p>Deleting an ID changes library order and adjusts saved progress.</p>${videos ? `<table><thead><tr><th>#</th><th>File ID</th><th>Pattern</th><th>Action</th></tr></thead><tbody>${videos}</tbody></table>` : empty('No videos in the library.')}`;
   }
   if (view === 'logs') {
     const logs = s.logs.slice(-100).reverse().map(log => `<tr><td>${esc(log.timestamp)}</td><td>${esc(log.type)}</td><td>${esc(log.message)}</td></tr>`).join('');
@@ -42,6 +43,7 @@ export function renderAdminView(view, s, csrf, now = Date.now()) {
     return `<h2>Support tickets</h2><p>Replies require a verified support link. Retrying failed or uncertain delivery may duplicate messages.</p>${tickets || empty('No support tickets.')}`;
   }
   if (view === 'tools') {
+    if (config.serverless) return '<h2>Broadcast</h2><p>Broadcast is disabled on serverless deployments; use a separate durable worker.</p>';
     const history = s.broadcasts.slice().reverse().map(b => `<article><p>${esc(b.created_at)}: ${esc(b.text)}</p><ul>${b.recipients.map(r => `<li>${esc(r.user)}: ${esc(r.status)} (${esc(r.attempts)} attempts)${['pending','failed','unknown'].includes(r.status) ? form('/admin/retry-broadcast',csrf,hidden('broadcast_id',b.id) + hidden('user_id',r.user),'Retry recipient') : ''}</li>`).join('')}</ul></article>`).join('');
     return `<h2>Broadcast</h2><p>Send plain text to up to 1000 users with a recorded video request. Delivery is synchronous; retrying uncertain outcomes may duplicate messages.</p>${form('/admin/broadcast',csrf,'<label>Message <textarea name="message" maxlength="4000" required></textarea></label>','Send broadcast')}<h3>Broadcast history</h3>${history || empty('No broadcasts recorded.')}`;
   }

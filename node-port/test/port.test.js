@@ -228,10 +228,12 @@ test('support link cannot be reused or used after expiry', async t => {
   await f.app.handleUpdate(message('/support'));
   let link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url).searchParams.get('link');
   assert.equal((await submit(await start(), link)).status, 201);
+  await f.store.transaction(s => { s.httpLimits = {}; });
   assert.equal((await submit(await start(), link)).status, 400);
   await f.app.handleUpdate(message('/support', 1, 2));
   link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url).searchParams.get('link');
   f.advance(31 * 60000);
+  await f.store.transaction(s => { s.httpLimits = {}; });
   assert.equal((await submit(await start(), link)).status, 400);
   assert.equal((await f.store.snapshot()).tickets.length, 1);
 });

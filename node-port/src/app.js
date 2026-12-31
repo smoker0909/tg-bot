@@ -56,12 +56,14 @@ export class App {
     return ['creator','administrator','member'].includes(r.status) || (r.status === 'restricted' && r.is_member === true);
   }
   async withUser(user, fn) {
+    if (this.store.withLock) return this.store.withLock(`user:${user}`, fn);
     const prior = this.userLocks.get(user) || Promise.resolve();
     const current = prior.catch(() => {}).then(fn);
     this.userLocks.set(user, current);
     try { return await current; } finally { if (this.userLocks.get(user) === current) this.userLocks.delete(user); }
   }
   async withLibrary(fn) {
+    if (this.store.withLock) return this.store.withLock('library', fn);
     const current = this.libraryLock.catch(() => {}).then(fn);
     this.libraryLock = current.catch(() => {});
     return current;
@@ -276,9 +278,9 @@ export class App {
     await this.store.transaction(state => { state.videoCheck = { checked_at: new Date(this.clock()).toISOString(), results }; });
     return results;
   }
-  async processQueue() {
+  async processQueue(limit = Infinity) {
     const state = await this.store.snapshot();
-    for (const item of state.queue.filter(x => x.delete_time <= this.clock())) {
+    for (const item of state.queue.filter(x => x.delete_time <= this.clock()).slice(0, limit)) {
       try {
         await this.telegram.call('deleteMessage', { chat_id: item.chat_id, message_id: item.message_id });
         await this.store.transaction(s => { s.queue = s.queue.filter(x => x.id !== item.id); });

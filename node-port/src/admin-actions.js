@@ -20,6 +20,7 @@ export function readAdminAction(s, action) {
 
 export async function performAdminAction(app, action, body) {
   if (action === 'broadcast_message') {
+    if (app.config.serverless) return { success:false, message:'Broadcast is disabled on serverless deployment; use a durable worker.' };
     return app.createBroadcast(body.message);
   }
   const mutate = () => app.store.transaction(s => {

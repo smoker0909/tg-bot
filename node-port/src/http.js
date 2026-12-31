@@ -12,6 +12,12 @@ class RequestError extends Error {
 const readBody = async req => {
   let size = 0, chunks = [];
   if (Number(req.headers['content-length']) > 65536) throw new RequestError(413, 'Request too large');
+  // Vercel's Node runtime may parse JSON or URL-encoded bodies before calling us.
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body !== 'object' || Array.isArray(req.body) || Buffer.isBuffer(req.body)) throw new RequestError(400, 'Expected a parsed object');
+    if (Buffer.byteLength(JSON.stringify(req.body)) > 65536) throw new RequestError(413, 'Request too large');
+    return req.body;
+  }
   for await (const chunk of req) { size += chunk.length; if (size > 65536) throw new RequestError(413, 'Request too large'); chunks.push(chunk); }
   const buffer = Buffer.concat(chunks), type = req.headers['content-type'] || '';
   if (type.startsWith('multipart/form-data')) {
@@ -41,7 +47,6 @@ const html = (res, status, title, body) => { res.writeHead(status, { 'content-ty
 const redirect = (res, url) => { res.writeHead(303, { location: url }); res.end(); };
 
 export function createServer(app, config) {
-  const sessions = new Map(), loginAttempts = new Map(), supportAttempts = new Map();
   return http.createServer(async (req, res) => {
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('x-frame-options', 'DENY');
@@ -49,11 +54,11 @@ export function createServer(app, config) {
     res.setHeader('cache-control', 'no-store');
     res.setHeader('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     const cookie = /(?:^|;\s*)sid=([a-f0-9]+)/.exec(req.headers.cookie || '')?.[1];
-    let session = sessions.get(cookie);
-    if (session && session.expires <= Date.now()) { sessions.delete(cookie); session = undefined; }
-    const ip = req.socket.remoteAddress || 'unknown';
+    const ip = req.socket?.remoteAddress || 'unknown';
     try {
       const url = new URL(req.url, config.baseUrl);
+      const session = cookie ? (await app.store.snapshot()).adminSessions[cookie] : null;
+      const validSession = session && session.expires > Date.now() ? session : null;
       if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { status: 'ok' });
       if (url.pathname === '/webhook' && req.method === 'POST') {
         if (!equal(req.headers['x-telegram-bot-api-secret-token'], config.webhookSecret)) return json(res, 403, { error: 'Forbidden' });
@@ -80,9 +85,13 @@ export function createServer(app, config) {
         return html(res, 200, 'Support', `<h1>Support ticket</h1><p>Do not submit secrets. Only tickets opened from a private bot support link can receive Telegram replies. Links are single-use and expire in 30 minutes.</p><form method="post" action="/support"><input type="hidden" name="link" value="${esc(url.searchParams.get('link') || '')}"><input name="name" placeholder="Name" value="${esc(url.searchParams.get('name') || '')}" required><input name="telegramId" placeholder="Telegram ID" value="${esc(url.searchParams.get('user_id') || '')}" required>${field('email','Email (optional)').replace(' required','')}<select name="category"><option>technical_issues</option><option>channel</option><option>video</option><option>other</option></select><select name="priority"><option>normal</option><option>low</option><option>high</option></select>${field('subject','Subject')}<textarea name="description" placeholder="Description" required></textarea><button>Submit</button></form>`);
       }
       if (url.pathname === '/support' && req.method === 'POST') {
-        const now = Date.now(), prior = supportAttempts.get(ip) || 0;
-        if (now - prior < 10000) return json(res, 429, { error: 'Please wait' });
-        supportAttempts.set(ip, now);
+        const now = Date.now();
+        const allowed = await app.store.transaction(s => {
+          const key = `support:${ip}`, prior = s.httpLimits[key] || 0;
+          if (now - prior < 10000) return false;
+          s.httpLimits[key] = now; return true;
+        });
+        if (!allowed) return json(res, 429, { error: 'Please wait' });
         const b = await readBody(req);
         if (!['name','telegramId','category','priority','subject','description'].every(k => typeof b[k] === 'string' && b[k].trim() && b[k].length <= 4000) || !/^\d+$/.test(b.telegramId) || (b.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(b.email))) return json(res, 400, { error: 'Invalid ticket' });
         const ticket = { ticket_id: `TKT-${token().slice(0,12)}`, name: b.name.trim(), telegram_id: b.telegramId, email: b.email || '', category: b.category, priority: b.priority, subject: b.subject.trim(), description: b.description.trim(), created_at: new Date().toISOString(), status: 'open', admin_notes: '', resolved_at: null };
@@ -110,20 +119,25 @@ export function createServer(app, config) {
       }
       if (url.pathname === '/admin/login' && req.method === 'GET') return html(res, 200, 'Admin login', `<h1>Admin login</h1><form method="post">${field('username','Username')}${field('password','Password','password')}<button>Sign in</button></form>`);
       if (url.pathname === '/admin/login' && req.method === 'POST') {
-        const attempts = (loginAttempts.get(ip) || []).filter(t => t > Date.now() - 900000);
-        if (attempts.length >= 5) return html(res, 429, 'Login', '<h1>Too many attempts</h1>');
         const b = await readBody(req);
-        if (!equal(b.username, config.adminUsername) || !equal(b.password, config.adminPassword)) {
-          attempts.push(Date.now()); loginAttempts.set(ip, attempts); return html(res, 403, 'Login', '<h1>Invalid credentials</h1>');
-        }
-        loginAttempts.delete(ip);
-        const sid = token(), csrf = token(); sessions.set(sid, { csrf, expires: Date.now() + 8 * 3600000 });
+        const sid = token(), csrf = token(), now = Date.now();
+        const validCredentials = equal(b.username, config.adminUsername) && equal(b.password, config.adminPassword);
+        const login = await app.store.transaction(s => {
+          const key = `login:${ip}`, attempts = (s.httpLimits[key] || []).filter(t => t > now - 900000);
+          if (attempts.length >= 5) return 'limited';
+          if (!validCredentials) { attempts.push(now); s.httpLimits[key] = attempts; return 'invalid'; }
+          delete s.httpLimits[key];
+          s.adminSessions[sid] = { csrf, expires: now + 8 * 3600000 };
+          return 'ok';
+        });
+        if (login === 'limited') return html(res, 429, 'Login', '<h1>Too many attempts</h1>');
+        if (login !== 'ok') return html(res, 403, 'Login', '<h1>Invalid credentials</h1>');
         res.setHeader('set-cookie', `sid=${sid}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=28800${config.secureCookies ? '; Secure' : ''}`);
         return redirect(res, '/admin');
       }
       if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
         const legacyAction = ['/admin', '/admin/', '/admin/index.php'].includes(url.pathname) && url.searchParams.has('action');
-        if (!session) return legacyAction || url.pathname === '/admin/api' ? json(res, 401, { success: false, message: 'Authentication required' }) : redirect(res, '/admin/login');
+        if (!validSession) return legacyAction || url.pathname === '/admin/api' ? json(res, 401, { success: false, message: 'Authentication required' }) : redirect(res, '/admin/login');
         res.setHeader('cache-control', 'no-store');
         if (legacyAction) {
           const action = url.searchParams.get('action');
@@ -134,14 +148,14 @@ export function createServer(app, config) {
           if (writeActions.has(action)) {
             if (req.method !== 'POST') return json(res, 405, { success: false, message: 'POST required' });
             const b = await readBody(req);
-            if (!equal(req.headers['x-csrf-token'] || b.csrf, session.csrf)) return json(res, 403, { success: false, message: 'Invalid CSRF token' });
+            if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { success: false, message: 'Invalid CSRF token' });
             return json(res, 200, await performAdminAction(app, action, b));
           }
           return json(res, 404, { success: false, message: 'Unknown action' });
         }
         if (url.pathname === '/admin/api' && req.method === 'GET') {
           const s = await app.store.snapshot(), resource = url.searchParams.get('resource');
-          if (resource === 'csrf') return json(res, 200, { csrf: session.csrf });
+          if (resource === 'csrf') return json(res, 200, { csrf: validSession.csrf });
           if (resource === 'stats') return json(res, 200, { ...legacyStats(s), request_users: Object.keys(s.requests).length, queue: s.queue.length, video_health: videoHealth(s.videos) });
           if (resource === 'videos') return json(res, 200, { videos: s.videos, health: videoHealth(s.videos), last_check: s.videoCheck || null });
           if (resource === 'tickets') return json(res, 200, { tickets: s.tickets });
@@ -151,9 +165,9 @@ export function createServer(app, config) {
         }
         if (req.method === 'POST') {
           const b = await readBody(req);
-          if (!equal(req.headers['x-csrf-token'] || b.csrf, session.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
+          if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
           const action = url.pathname.slice('/admin/'.length);
-          if (action === 'logout') { sessions.delete(cookie); res.setHeader('set-cookie', 'sid=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0'); return redirect(res, '/admin/login'); }
+          if (action === 'logout') { await app.store.transaction(s => { delete s.adminSessions[cookie]; }); res.setHeader('set-cookie', 'sid=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0'); return redirect(res, '/admin/login'); }
           if (action === 'reply' || action === 'retry-reply') {
             try {
               const status = action === 'reply' ? await app.createReply(b.ticket_id, b.message, config.adminUsername) : await app.deliverReply(b.ticket_id, b.reply_id);
@@ -167,6 +181,7 @@ export function createServer(app, config) {
             } catch { return json(res, 400, { error: 'Invalid notification, ticket, recipient, or state' }); }
           }
           if (action === 'retry-broadcast') {
+            if (config.serverless) return json(res, 400, { error: 'Broadcast is disabled on serverless deployment' });
             try {
               const status = await app.retryBroadcastRecipient(b.broadcast_id, b.user_id);
               return html(res, status === 'sent' ? 200 : 502, 'Broadcast delivery', `<h1>Broadcast ${esc(status)}</h1><p>A retry after an uncertain outcome may duplicate a message.</p><a href="/admin?view=tools">Return to tools</a>`);
@@ -174,7 +189,7 @@ export function createServer(app, config) {
           }
           if (action === 'check-videos') {
             const limit = Number(b.limit);
-            if (!Number.isInteger(limit) || limit < 1 || limit > 10) return json(res, 400, { error: 'Sample must be between 1 and 10' });
+            if (!Number.isInteger(limit) || limit < 1 || limit > (config.serverless ? 2 : 10)) return json(res, 400, { error: config.serverless ? 'Sample must be between 1 and 2' : 'Sample must be between 1 and 10' });
             await app.checkVideoSample(limit);
             return redirect(res, '/admin?view=videos');
           }
@@ -190,8 +205,8 @@ export function createServer(app, config) {
           return redirect(res, `/admin?view=${views[action]}`);
         }
         if (req.method !== 'GET' || !['/admin', '/admin/', '/admin/index.php'].includes(url.pathname)) return json(res, 404, { error: 'Not found' });
-        const s = await app.store.snapshot(), view = url.searchParams.get('view') || 'dashboard', csrf = session.csrf;
-        const content = renderAdminView(view, s, csrf, app.clock());
+        const s = await app.store.snapshot(), view = url.searchParams.get('view') || 'dashboard', csrf = validSession.csrf;
+        const content = renderAdminView(view, s, csrf, app.clock(), config);
         if (content === null) return json(res, 404, { error: 'Not found' });
         return html(res, 200, 'Admin', `<h1>Admin</h1><nav>${['dashboard','users','videos','logs','settings','tools','support'].map(x => `<a href="/admin?view=${x}">${x}</a>`).join('')}</nav>${form('/admin/logout',csrf,'','Log out')}${content}`);
       }

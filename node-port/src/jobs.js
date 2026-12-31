@@ -8,6 +8,12 @@ export async function runJobs(app) {
     for (const group of ['verification','premium']) for (const [id, v] of Object.entries(s[group])) if (v.expires_at <= now) delete s[group][id];
     for (const [key, time] of Object.entries(s.rates)) if (time < now - 86400000) delete s.rates[key];
     for (const [user, link] of Object.entries(s.supportLinks)) if (link.expires_at <= now) delete s.supportLinks[user];
+    const wallNow = Date.now();
+    for (const [id, session] of Object.entries(s.adminSessions)) if (session.expires <= wallNow) delete s.adminSessions[id];
+    for (const [key, value] of Object.entries(s.httpLimits)) {
+      if (typeof value === 'number' && value < wallNow - 86400000) delete s.httpLimits[key];
+      else if (Array.isArray(value) && value.every(t => t < wallNow - 900000)) delete s.httpLimits[key];
+    }
     const dailyCutoff = new Date(now - 31 * 86400000).toISOString().slice(0, 10);
     for (const day of Object.keys(s.dailyVideos)) if (day < dailyCutoff) delete s.dailyVideos[day];
     s.logs = s.logs.slice(-1000);
