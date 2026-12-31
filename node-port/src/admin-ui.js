@@ -138,6 +138,27 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
   <header class="header" role="banner"><div class="header-left"><button class="menu-toggle" id="menuToggle" aria-label="Toggle menu" onclick="toggleSidebar()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button><h1 class="page-title" id="pageTitle">Dashboard</h1><nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav></div><div class="header-right"><div class="btn-group" id="headerActions"></div></div></header>
   <main class="content" id="content"><div id="toastContainer" class="toast-container" aria-live="polite"></div><div id="app"><div class="loading"><div class="spinner"></div><span>Loading dashboard…</span></div></div></main>
 </div>
+<div class="modal-overlay" id="addVideoModal" style="display:none">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addVideoTitle">
+    <div class="modal-header"><h3 class="modal-title" id="addVideoTitle">Add Video ID</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
+    <div class="modal-body"><div class="form-group"><label for="newVideoId">Telegram file_id</label><input type="text" id="newVideoId" placeholder="Paste Telegram file_id" autocomplete="off"></div></div>
+    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="primary" id="confirmAddVideo">Add</button></div>
+  </div>
+</div>
+<div class="modal-overlay" id="deleteVideoModal" style="display:none">
+  <div class="modal confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="deleteVideoTitle">
+    <div class="modal-header"><h3 class="modal-title" id="deleteVideoTitle">Delete Video</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
+    <div class="modal-body"><p>Remove <code id="deleteVideoId"></code> from the library? This cannot be undone.</p></div>
+    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="danger" id="confirmDeleteVideo">Delete</button></div>
+  </div>
+</div>
+<div class="modal-overlay" id="resetUserModal" style="display:none">
+  <div class="modal confirm-dialog" role="dialog" aria-modal="true" aria-labelledby="resetUserTitle">
+    <div class="modal-header"><h3 class="modal-title" id="resetUserTitle">Reset User Progress</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
+    <div class="modal-body"><p>Reset saved progress for user <code id="resetUserId"></code>?</p></div>
+    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="danger" id="confirmResetUser">Reset</button></div>
+  </div>
+</div>
 <script>
 const csrf = ${JSON.stringify(csrf)};
 const config = ${JSON.stringify(cfg)};
@@ -422,7 +443,10 @@ async function loadChannel(){
   });
 }
 
+let modalsBound = false;
 function setupModals(){
+  if(modalsBound) return;
+  modalsBound = true;
   $$('[data-close]').forEach(b => b.addEventListener('click', () => $$('.modal-overlay').forEach(m => m.style.display = 'none')));
   $$('.modal-overlay').forEach(m => m.addEventListener('click', e => { if(e.target === m) m.style.display = 'none'; }));
   document.addEventListener('keydown', (e) => { if(e.key==='Escape') $$('.modal-overlay').forEach(m => m.style.display = 'none'); });
