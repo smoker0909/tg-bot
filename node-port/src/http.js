@@ -200,7 +200,7 @@ export function createServer(app, config) {
             const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post'] });
             return json(res, 200, result);
           }
-          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'add-video': 'add_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status' };
+          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'add-video': 'add_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel', 'set-active-video': 'set_active_video', 'clear-active-video': 'clear_active_video', 'post-active': 'post_active' };
           if (!Object.hasOwn(actions, action)) return json(res, 404, { error: 'Unknown action' });
           const result = await performAdminAction(app, actions[action], b);
           return json(res, result.success ? 200 : 400, result);
@@ -217,6 +217,13 @@ export function createServer(app, config) {
           if (resource === 'video-health') {
             const vh = videoHealth(s.videos);
             return json(res, 200, { ...vh, last_checked: s.videoCheck?.checked_at || null });
+          }
+          if (resource === 'media-channels') {
+            return json(res, 200, { channels: s.channels || [], main_channel: config.channelId || '', active_video: s.activeVideo || '', active_messages: s.activeMessages || {} });
+          }
+          if (resource === 'video-meta') {
+            const videoId = url.searchParams.get('video_id') || '';
+            return json(res, 200, { video_id: videoId, meta: s.videoMeta?.[videoId] || null, active: !!videoId && s.activeVideo === videoId });
           }
           if (resource === 'queue-stats') return json(res, 200, { queue: s.queue });
           if (resource === 'tickets-stats') {
