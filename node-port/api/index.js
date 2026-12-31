@@ -9,6 +9,25 @@ export function createVercelHandler(app, config, cronSecret) {
   const server = createServer(app, config);
   return async (req, res) => {
     const url = new URL(req.url, config.baseUrl);
+    if (url.pathname === '/api/telegram') {
+      if (!equal(req.headers.authorization, `Bearer ${cronSecret}`)) { res.statusCode = 401; return res.end('Unauthorized'); }
+      try {
+        if (req.method === 'GET') {
+          const [me, webhook] = await Promise.all([app.telegram.call('getMe'), app.telegram.call('getWebhookInfo')]);
+          res.statusCode = 200; res.setHeader('content-type', 'application/json; charset=utf-8'); return res.end(JSON.stringify({ me, webhook }));
+        }
+        if (req.method === 'POST') {
+          if (url.searchParams.get('confirm') !== '1') { res.statusCode = 400; return res.end('Confirmation required'); }
+          const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query'] });
+          res.statusCode = 200; return res.end(JSON.stringify({ registered: result === true, url: `${config.baseUrl}/webhook` }));
+        }
+        res.statusCode = 405; return res.end('Method not allowed');
+      } catch (e) {
+        const message = String(e?.message || e).replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[redacted database URL]').slice(0, 500);
+        console.error('Telegram setup failed:', e?.code || e?.name || 'Error', message);
+        res.statusCode = 502; return res.end('Telegram request failed');
+      }
+    }
     if (url.pathname === '/api/cron') {
       if (req.method !== 'GET') { res.statusCode = 405; return res.end('Method not allowed'); }
       if (!equal(req.headers.authorization, `Bearer ${cronSecret}`)) { res.statusCode = 401; return res.end('Unauthorized'); }
