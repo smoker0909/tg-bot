@@ -7,6 +7,14 @@ export class PostgresStore {
   async init() {
     await this.pool.query('CREATE TABLE IF NOT EXISTS bot_state (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)');
     await this.pool.query('INSERT INTO bot_state (id, data) VALUES (1, $1::jsonb) ON CONFLICT (id) DO NOTHING', [JSON.stringify(initialState())]);
+    // One-time scrub: legacy videoMeta entries may contain tokenized Telegram file URLs.
+    await this.transaction(s => {
+      if (!s.videoMeta) return;
+      for (const meta of Object.values(s.videoMeta)) {
+        if (!meta || typeof meta !== 'object') continue;
+        delete meta.url;
+      }
+    });
     await this.snapshot();
     return this;
   }
