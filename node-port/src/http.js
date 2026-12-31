@@ -2,9 +2,8 @@ import http from 'node:http';
 import { token, equal, escapeHtml as esc } from './services.js';
 import { videoHealth } from './video-health.js';
 import { legacyStats, readActions, writeActions, readAdminAction, performAdminAction } from './admin-actions.js';
-import { form, renderAdminView } from './admin-ui.js';
+import { renderAdminPage } from './admin-ui.js';
 
-const page = (title, body) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(title)}</title><style>body{font:16px system-ui;max-width:1000px;margin:2rem auto;padding:0 1rem}input,textarea,select,button{font:inherit;padding:.5rem;margin:.25rem}input,textarea{max-width:90%}pre,code{white-space:pre-wrap;overflow-wrap:anywhere}nav a{margin-right:1rem}table{border-collapse:collapse;width:100%;overflow-wrap:anywhere}th,td{border:1px solid #ccc;padding:.5rem;text-align:left}article{border:1px solid #ccc;margin:1rem 0;padding:1rem}dd{white-space:pre-wrap;overflow-wrap:anywhere}dt{font-weight:bold;margin-top:.4rem}</style></head><body>${body}</body></html>`;
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -12,7 +11,6 @@ class RequestError extends Error {
 const readBody = async req => {
   let size = 0, chunks = [];
   if (Number(req.headers['content-length']) > 65536) throw new RequestError(413, 'Request too large');
-  // Vercel's Node runtime may parse JSON or URL-encoded bodies before calling us.
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body !== 'object' || Array.isArray(req.body) || Buffer.isBuffer(req.body)) throw new RequestError(400, 'Expected a parsed object');
     if (Buffer.byteLength(JSON.stringify(req.body)) > 65536) throw new RequestError(413, 'Request too large');
@@ -43,7 +41,7 @@ const readBody = async req => {
   return Object.fromEntries(new URLSearchParams(raw));
 };
 const json = (res, status, obj) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); };
-const html = (res, status, title, body) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' }); res.end(page(title, body)); };
+const html = (res, status, title, body) => { res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' }); res.end(body); };
 const redirect = (res, url) => { res.writeHead(303, { location: url }); res.end(); };
 
 export function createServer(app, config) {
@@ -59,13 +57,16 @@ export function createServer(app, config) {
       const url = new URL(req.url, config.baseUrl);
       const session = cookie ? (await app.store.snapshot()).adminSessions[cookie] : null;
       const validSession = session && session.expires > Date.now() ? session : null;
+
       if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { status: 'ok' });
+
       if (url.pathname === '/webhook' && req.method === 'POST') {
         if (!equal(req.headers['x-telegram-bot-api-secret-token'], config.webhookSecret)) return json(res, 403, { error: 'Forbidden' });
         const update = await readBody(req);
         await app.handleUpdate(update);
         return json(res, 200, { ok: true });
       }
+
       if (url.pathname === '/verification' && req.method === 'GET') {
         const user = url.searchParams.get('user'), raw = url.searchParams.get('token');
         const ok = await app.canVerify(user, raw);
@@ -117,6 +118,8 @@ export function createServer(app, config) {
         }
         return html(res, 201, 'Ticket created', `<h1>Ticket created</h1><p>${esc(ticket.ticket_id)}</p><p>${esc(confirmation)}</p>`);
       }
+
+      // Admin login
       if (url.pathname === '/admin/login' && req.method === 'GET') return html(res, 200, 'Admin login', `<h1>Admin login</h1><form method="post">${field('username','Username')}${field('password','Password','password')}<button>Sign in</button></form>`);
       if (url.pathname === '/admin/login' && req.method === 'POST') {
         const b = await readBody(req);
@@ -135,10 +138,14 @@ export function createServer(app, config) {
         res.setHeader('set-cookie', `sid=${sid}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=28800${config.secureCookies ? '; Secure' : ''}`);
         return redirect(res, '/admin');
       }
+
+      // Admin panel
       if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
         const legacyAction = ['/admin', '/admin/', '/admin/index.php'].includes(url.pathname) && url.searchParams.has('action');
         if (!validSession) return legacyAction || url.pathname === '/admin/api' ? json(res, 401, { success: false, message: 'Authentication required' }) : redirect(res, '/admin/login');
         res.setHeader('cache-control', 'no-store');
+
+        // Legacy compatibility API
         if (legacyAction) {
           const action = url.searchParams.get('action');
           if (readActions.has(action)) {
@@ -153,16 +160,8 @@ export function createServer(app, config) {
           }
           return json(res, 404, { success: false, message: 'Unknown action' });
         }
-        if (url.pathname === '/admin/api' && req.method === 'GET') {
-          const s = await app.store.snapshot(), resource = url.searchParams.get('resource');
-          if (resource === 'csrf') return json(res, 200, { csrf: validSession.csrf });
-          if (resource === 'stats') return json(res, 200, { ...legacyStats(s), request_users: Object.keys(s.requests).length, queue: s.queue.length, video_health: videoHealth(s.videos) });
-          if (resource === 'videos') return json(res, 200, { videos: s.videos, health: videoHealth(s.videos), last_check: s.videoCheck || null });
-          if (resource === 'tickets') return json(res, 200, { tickets: s.tickets });
-          if (resource === 'logs') return json(res, 200, { logs: s.logs.slice(-100) });
-          if (resource === 'users') return json(res, 200, { progress: s.progress, requests: s.requests });
-          return json(res, 404, { error: 'Unknown resource' });
-        }
+
+        // New JSON API endpoints (POST actions)
         if (req.method === 'POST') {
           const b = await readBody(req);
           if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
@@ -171,45 +170,117 @@ export function createServer(app, config) {
           if (action === 'reply' || action === 'retry-reply') {
             try {
               const status = action === 'reply' ? await app.createReply(b.ticket_id, b.message, config.adminUsername) : await app.deliverReply(b.ticket_id, b.reply_id);
-              return html(res, status === 'sent' ? 200 : 502, 'Reply delivery', `<h1>Reply ${esc(status)}</h1><p>${status === 'failed' ? 'Delivery failed or its outcome is uncertain. The saved reply can be retried from the support page; a retry may duplicate a message.' : 'Telegram accepted the message.'}</p><a href="/admin?view=support">Return to tickets</a>`);
+              return json(res, 200, { status });
             } catch { return json(res, 400, { error: 'Invalid reply, ticket, recipient, or reply state' }); }
           }
           if (action === 'retry-notification') {
             try {
               const status = await app.deliverTicketNotification(b.ticket_id, b.kind);
-              return html(res, status === 'sent' ? 200 : 502, 'Notification delivery', `<h1>Notification ${esc(status)}</h1><p>A retry after an uncertain outcome may duplicate a message.</p><a href="/admin?view=support">Return to tickets</a>`);
+              return json(res, 200, { status });
             } catch { return json(res, 400, { error: 'Invalid notification, ticket, recipient, or state' }); }
           }
           if (action === 'retry-broadcast') {
             if (config.serverless) return json(res, 400, { error: 'Broadcast is disabled on serverless deployment' });
             try {
               const status = await app.retryBroadcastRecipient(b.broadcast_id, b.user_id);
-              return html(res, status === 'sent' ? 200 : 502, 'Broadcast delivery', `<h1>Broadcast ${esc(status)}</h1><p>A retry after an uncertain outcome may duplicate a message.</p><a href="/admin?view=tools">Return to tools</a>`);
+              return json(res, 200, { status });
             } catch { return json(res, 400, { error: 'Invalid broadcast, recipient, or state' }); }
           }
           if (action === 'check-videos') {
             const limit = Number(b.limit);
             if (!Number.isInteger(limit) || limit < 1 || limit > (config.serverless ? 2 : 10)) return json(res, 400, { error: config.serverless ? 'Sample must be between 1 and 2' : 'Sample must be between 1 and 10' });
             await app.checkVideoSample(limit);
-            return redirect(res, '/admin?view=videos');
+            return json(res, 200, { success: true });
           }
           if (action === 'broadcast') {
             const result = await performAdminAction(app, 'broadcast_message', b);
-            return html(res, result.success ? 200 : 502, 'Broadcast', `<h1>Broadcast result</h1><p>${esc(result.message)}</p><a href="/admin?view=tools">Return to tools</a>`);
+            return json(res, result.success ? 200 : 502, result);
+          }
+          if (action === 'register-webhook') {
+            const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post'] });
+            return json(res, 200, result);
           }
           const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'add-video': 'add_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status' };
           if (!Object.hasOwn(actions, action)) return json(res, 404, { error: 'Unknown action' });
           const result = await performAdminAction(app, actions[action], b);
-          const views = { 'clear-logs': 'logs', 'reset-user': 'users', 'add-video': 'videos', 'delete-video': 'videos', 'ticket': 'support' };
-          if (!result.success) return html(res, 400, 'Action failed', `<h1>Action failed</h1><p>${esc(result.message)}</p><a href="/admin?view=${views[action]}">Return to ${views[action]}</a>`);
-          return redirect(res, `/admin?view=${views[action]}`);
+          return json(res, result.success ? 200 : 400, result);
         }
+
+        // New JSON API endpoints (GET resources)
+        if (url.pathname === '/admin/api' && req.method === 'GET') {
+          const s = await app.store.snapshot(), resource = url.searchParams.get('resource');
+          if (resource === 'csrf') return json(res, 200, { csrf: validSession.csrf });
+          if (resource === 'stats') {
+            const vh = videoHealth(s.videos);
+            return json(res, 200, { ...legacyStats(s), request_users: Object.keys(s.requests).length, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null });
+          }
+          if (resource === 'video-health') {
+            const vh = videoHealth(s.videos);
+            return json(res, 200, { ...vh, last_checked: s.videoCheck?.checked_at || null });
+          }
+          if (resource === 'queue-stats') return json(res, 200, { queue: s.queue });
+          if (resource === 'tickets-stats') {
+            const open = s.tickets.filter(t => t.status === 'open').length;
+            return json(res, 200, { open, total: s.tickets.length });
+          }
+          if (resource === 'videos') {
+            const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
+            const limit = Math.min(config.serverless ? 2 : 50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
+            const start = (page - 1) * limit;
+            const videos = s.videos.slice(start, start + limit);
+            const vh = videoHealth(s.videos);
+            return json(res, 200, { videos, total: s.videos.length, page, limit, health: vh, last_check: s.videoCheck || null });
+          }
+          if (resource === 'users') {
+            const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
+            const limit = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
+            const entries = Object.entries(s.progress).map(([id, progress]) => ({
+              id, progress: Number(progress || 0), total_videos: s.videos.length, percentage: s.videos.length ? Math.min(100, Math.round((Number(progress || 0) / s.videos.length) * 10000) / 100) : 0, requests: Number(s.requests[id] || 0)
+            }));
+            const start = (page - 1) * limit;
+            return json(res, 200, { users: entries.slice(start, start + limit), total: entries.length, page, limit });
+          }
+          if (resource === 'tickets') {
+            const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
+            const limit = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
+            const tickets = s.tickets.slice().reverse();
+            const start = (page - 1) * limit;
+            return json(res, 200, { tickets: tickets.slice(start, start + limit), total: tickets.length, page, limit });
+          }
+          if (resource === 'logs') {
+            const limit = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit') || '100')));
+            return json(res, 200, { logs: s.logs.slice(-limit).reverse() });
+          }
+          if (resource === 'telegram') {
+            const sub = url.searchParams.get('sub') || 'me';
+            if (sub === 'me') {
+              const me = await app.telegram.call('getMe');
+              return json(res, 200, me);
+            }
+            if (sub === 'webhook') {
+              const webhook = await app.telegram.call('getWebhookInfo');
+              return json(res, 200, webhook);
+            }
+            if (sub === 'channel' && config.channelId) {
+              try {
+                const chat = await app.telegram.call('getChat', { chat_id: config.channelId });
+                const member = await app.telegram.call('getChatMember', { chat_id: config.channelId, user_id: (await app.telegram.call('getMe')).id });
+                return json(res, 200, { id: chat.id, type: chat.type, title: chat.title, username: chat.username, bot_status: member.status, bot_is_member: member.is_member ?? null, can_post_messages: member.can_post_messages ?? null });
+              } catch (e) {
+                return json(res, 200, { error: `${e?.name || 'Error'}: ${String(e?.message || e).slice(0, 200)}` });
+              }
+            }
+            return json(res, 404, { error: 'Unknown telegram resource' });
+          }
+          return json(res, 404, { error: 'Unknown resource' });
+        }
+
+        // Serve the SPA admin page
         if (req.method !== 'GET' || !['/admin', '/admin/', '/admin/index.php'].includes(url.pathname)) return json(res, 404, { error: 'Not found' });
-        const s = await app.store.snapshot(), view = url.searchParams.get('view') || 'dashboard', csrf = validSession.csrf;
-        const content = renderAdminView(view, s, csrf, app.clock(), config);
-        if (content === null) return json(res, 404, { error: 'Not found' });
-        return html(res, 200, 'Admin', `<h1>Admin</h1><nav>${['dashboard','users','videos','logs','settings','tools','support'].map(x => `<a href="/admin?view=${x}">${x}</a>`).join('')}</nav>${form('/admin/logout',csrf,'','Log out')}${content}`);
+        const adminHtml = renderAdminPage(validSession.csrf, { serverless: config.serverless, channelId: config.channelId, botUsername: config.botUsername, baseUrl: config.baseUrl });
+        return html(res, 200, 'Admin', adminHtml);
       }
+
       return json(res, 404, { error: 'Not found' });
     } catch (e) {
       if (e instanceof RequestError && !res.headersSent) return json(res, e.status, { error: e.message });
