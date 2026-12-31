@@ -200,7 +200,7 @@ async function api(path, options={}){
     fetchOpts = { method: 'GET', credentials: 'include' };
   } else {
     const headers = { 'content-type': 'application/json', 'x-csrf-token': csrf, ...(options.headers || {}) };
-    url = '/admin/' + path.replace(/^\//, '');
+    url = '/admin/' + path.replace(/^\\//, '');
     fetchOpts = { method, headers, credentials: 'include', body: options.body || '{}' };
   }
   const res = await fetch(url, fetchOpts);
