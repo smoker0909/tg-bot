@@ -185,7 +185,7 @@ export class App {
     // Handle channel posts: video ingestion from main or media channels
     const post = update.channel_post;
     if (post && post.chat?.id && (post.video || post.photo)) {
-      return this.withLibrary(() => this.handleChannelPost(post));
+      return this.handleChannelPost(post);
     }
     // Points: deep link t.me/<bot>?start=play_<token>
     if (update.message?.text && update.message.chat?.id === update.message.from?.id) {
