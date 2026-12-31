@@ -2,7 +2,7 @@ import { token, equal } from './services.js';
 
 const DAY = 86400000;
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
-const menu = buttons([[['Next video','next'],['Random video','random']],[['Stats','stats'],['Help','help']],[['Premium','premium_access'],['Support','support_ticket']]]);
+const menu = buttons([[['💬 Support','support_ticket']]]);
 
 export class App {
   constructor(store, telegram, shortener, config, clock = Date.now) {
@@ -96,6 +96,7 @@ export class App {
     const isMain = !mainId || channelId === mainId || channelId === this.config.channelId || channelId === `@${mainId}`;
     const video = post.video;
     if (!video) return; // photo-only posts are media notifications, not library uploads
+    if ((s.channelPosts?.[channelId] || []).some(p => p.message_id === post.message_id)) return; // our own published post
     const id = video.file_id;
     if (typeof id !== 'string' || !id || id.length > 1024) return;
     if (!isMain && !s.channels.some(c => String(c.id) === channelId)) return;
@@ -112,52 +113,55 @@ export class App {
         added_at: prev.added_at || new Date(this.clock()).toISOString()
       };
     }));
+    if (isMain) await this.sendControlMessage(channelId, id);
   }
-  async setActiveVideo(videoId) {
+  async sendControlMessage(channelId, videoId) {
     const s = await this.store.snapshot();
-    if (videoId && !s.videos.includes(videoId)) throw new Error('Video not found in library');
-    // Remove previous bot messages from media channels so only one plays at a time
-    const oldIds = (s.activeVideo && s.activeVideo !== videoId) ? { ...(s.activeMessages || {}) } : {};
-    for (const [channelId, info] of Object.entries(oldIds)) {
-      if (!info?.message_id) continue;
-      await this.telegram.call('deleteMessage', { chat_id: channelId, message_id: info.message_id }).catch(() => {});
-    }
-    let linkToken = '';
-    await this.store.transaction(st => {
-      st.activeVideo = videoId;
-      st.activeMessages = videoId ? { ...(oldIds && s.activeVideo === videoId ? st.activeMessages : {}) } : {};
-      if (videoId) {
-        linkToken = token().slice(0, 32);
-        st.playLinks[linkToken] = { video_id: videoId, created_at: new Date(this.clock()).toISOString(), expires_at: this.clock() + 30 * 86400000 };
-      }
-    });
-    return linkToken;
+    const channels = s.channels || [];
+    const controlId = token().slice(0, 10);
+    const rows = channels.map((c, i) => [{ text: '📤 ' + (c.title || c.id), callback_data: `pub:${controlId}:${i}` }]);
+    rows.push([{ text: '➕ Add Channel', callback_data: 'addch:' + controlId }]);
+    try {
+      const sent = await this.telegram.call('sendMessage', {
+        chat_id: channelId,
+        text: '🎬 Video saved to library.\nSelect channels to post it to (tap each one):',
+        reply_markup: { inline_keyboard: rows }
+      });
+      await this.store.transaction(st => {
+        st.controlPosts[controlId] = { video_id: videoId, channel_ids: channels.map(c => String(c.id)), chat_id: String(channelId), message_id: sent?.message_id || null, created_at: new Date(this.clock()).toISOString() };
+        const keys = Object.keys(st.controlPosts);
+        for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete st.controlPosts[k];
+      });
+    } catch (e) { /* control message is best-effort */ }
   }
-  async postActiveToChannels() {
-    const s = await this.store.snapshot(), videoId = s.activeVideo;
-    if (!videoId) return { success: false, message: 'No active video selected' };
+  async publishVideo(videoId, channelIds) {
+    const s = await this.store.snapshot();
+    if (!s.videos.includes(videoId)) return { success: false, message: 'Video not found in library', posted: {}, failed: {} };
     const meta = s.videoMeta[videoId] || {};
-    const tokenEntry = Object.entries(s.playLinks).find(([, v]) => v.video_id === videoId && v.expires_at > this.clock());
-    let linkToken = tokenEntry?.[0];
-    if (!linkToken) linkToken = await this.setActiveVideo(videoId);
-    const botUrl = `https://t.me/${this.config.botUsername}?start=play_${linkToken}`;
-    const caption = (meta.caption || 'Watch this video').slice(0, 900) + `\n\n▶️ ${botUrl}`;
-    const targets = this.mediaChannelIds(s);
+    const captionBase = typeof meta.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : '🎬 Tap the link to watch this video';
     const posted = {}, failed = {};
-    for (const channelId of targets) {
+    for (const rawId of channelIds || []) {
+      const channelId = String(rawId);
+      if (!s.channels.some(c => String(c.id) === channelId)) { failed[channelId] = 'Channel not configured'; continue; }
       try {
-        const prev = s.activeMessages[channelId];
-        if (prev?.message_id) await this.telegram.call('deleteMessage', { chat_id: channelId, message_id: prev.message_id }).catch(() => {});
-        let msg;
-        if (meta.thumb) msg = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, parse_mode: 'HTML' }).catch(() => null);
+        const linkToken = token().slice(0, 32);
+        const botUrl = `https://t.me/${this.config.botUsername}?start=play_${linkToken}`;
+        const caption = captionBase.slice(0, 800) + `\n\n▶️ ${botUrl}`;
+        let msg = null;
+        if (meta.thumb) msg = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption }).catch(() => null);
         if (!msg) msg = await this.telegram.call('sendMessage', { chat_id: channelId, text: caption });
-        await this.store.transaction(st => { st.activeMessages[channelId] = { message_id: msg.message_id, video_id: videoId, link: botUrl, posted_at: new Date(this.clock()).toISOString() }; });
-        posted[channelId] = msg.message_id;
+        await this.store.transaction(st => {
+          st.playLinks[linkToken] = { video_id: videoId, channel_id: channelId, created_at: new Date(this.clock()).toISOString(), expires_at: this.clock() + 30 * 86400000 };
+          if (!Array.isArray(st.channelPosts[channelId])) st.channelPosts[channelId] = [];
+          st.channelPosts[channelId].push({ id: token().slice(0, 12), video_id: videoId, message_id: msg.message_id, link: botUrl, token: linkToken, posted_at: new Date(this.clock()).toISOString() });
+        });
+        posted[channelId] = { message_id: msg.message_id, link: botUrl };
       } catch (e) { failed[channelId] = String(e?.message || e).slice(0, 200); }
     }
-    return { success: Object.keys(failed).length === 0, posted, failed, link: botUrl };
+    return { success: Object.keys(posted).length > 0 && Object.keys(failed).length === 0, posted, failed };
   }
   async deleteVideo(videoId) {
+    const posts = [];
     await this.store.transaction(st => {
       const index = st.videos.indexOf(videoId);
       if (index < 0) throw new Error('Video not found');
@@ -165,8 +169,64 @@ export class App {
       for (const user of Object.keys(st.progress)) if (st.progress[user] > index) st.progress[user]--;
       delete st.videoMeta[videoId];
       for (const [k, v] of Object.entries(st.playLinks)) if (v.video_id === videoId) delete st.playLinks[k];
-      if (st.activeVideo === videoId) { st.activeVideo = ''; st.activeMessages = {}; }
+      for (const [cid, list] of Object.entries(st.channelPosts || {})) {
+        for (const p of list) if (p.video_id === videoId) posts.push({ chat_id: cid, message_id: p.message_id });
+        st.channelPosts[cid] = list.filter(p => p.video_id !== videoId);
+        if (!st.channelPosts[cid].length) delete st.channelPosts[cid];
+      }
     });
+    for (const p of posts) await this.telegram.call('deleteMessage', p).catch(() => {});
+  }
+  async handleControlCallback(cb, user) {
+    const [kind, controlId, idxText] = String(cb.data).split(':');
+    const s = await this.store.snapshot();
+    const control = s.controlPosts?.[controlId];
+    const chatId = cb.message?.chat?.id;
+    let allowed = !!(this.config.adminTelegramId && user === String(this.config.adminTelegramId));
+    if (!allowed && chatId) {
+      try {
+        const m = await this.telegram.call('getChatMember', { chat_id: chatId, user_id: user });
+        allowed = ['creator', 'administrator'].includes(m.status);
+      } catch { /* not authorized */ }
+    }
+    if (!allowed) {
+      await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Not authorized' }).catch(() => {});
+      return;
+    }
+    if (!control) {
+      await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Control message expired' }).catch(() => {});
+      return;
+    }
+    if (kind === 'pub') {
+      const channelId = control.channel_ids?.[Number(idxText)];
+      if (!channelId) {
+        await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Channel missing' }).catch(() => {});
+        return;
+      }
+      const res = await this.publishVideo(control.video_id, [channelId]);
+      const ok = res.posted?.[channelId];
+      const text = ok ? 'Posted ✓' : ('Failed: ' + String(res.failed?.[channelId] || res.message || 'error').slice(0, 150));
+      await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text }).catch(() => {});
+      return;
+    }
+    if (kind === 'addch') {
+      await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Check bot DM' }).catch(() => {});
+      await this.store.transaction(st => { st.pending[user] = { type: 'add_channel', at: this.clock() }; });
+      await this.telegram.call('sendMessage', { chat_id: user, text: 'Send the new channel ID or @username now (optional label: <id> | Title). Bot must be admin there with Post Messages permission.' }).catch(() => {});
+    }
+  }
+  async completeAddChannel(user, raw) {
+    const parts = String(raw).split('|');
+    const id = parts[0].trim();
+    const title = (parts[1] || '').trim().slice(0, 200);
+    if (!/^(?:-[1-9]\d{0,19}|@[A-Za-z0-9_]{5,32})$/.test(id)) return this.send(user, 'Invalid channel ID. Send numeric ID like -1001234567890 or @username.', null);
+    const result = await this.store.transaction(st => {
+      delete st.pending[user];
+      if (st.channels.some(c => c.id === id)) return 'duplicate';
+      st.channels.push({ id, title, added_at: new Date(this.clock()).toISOString() });
+      return 'added';
+    });
+    return this.send(user, result === 'duplicate' ? 'Channel already added.' : 'Channel added: ' + id + (title ? ' (' + title + ')' : ''), null);
   }
   async handlePlayLink(update, rawToken) {
     const s = await this.store.snapshot();
@@ -177,8 +237,6 @@ export class App {
       await this.send(chat, 'This video link is invalid or the video was removed.', null);
       return;
     }
-    const user = String(update.message.from.id);
-    await this.store.transaction(st => { st.rates[`play_${user}`] = this.clock(); });
     return this.handleRegularUpdate({ ...update, __playVideo: videoId });
   }
   async handleUpdate(update) {
@@ -213,7 +271,24 @@ export class App {
   }
   async dispatch(update, user, chat, name) {
     const message = update.message;
-    let action = update.callback_query?.data || (message?.text || '').trim().split(/\s+/)[0].replace(/@[\w]+$/, '').replace(/^\//, '').toLowerCase();
+    // Admin control callbacks from setup-channel control messages (bypass user gates)
+    const cb = update.callback_query;
+    if (cb && typeof cb.data === 'string' && /^(pub|addch):/.test(cb.data)) {
+      return this.handleControlCallback(cb, user);
+    }
+    // Admin pending input in private chat (e.g. adding a channel)
+    const pre = await this.store.snapshot();
+    if (message && String(chat) === user && typeof message.text === 'string' && !message.text.startsWith('/')) {
+      const pending = pre.pending?.[user];
+      if (pending?.type === 'add_channel') return this.completeAddChannel(user, message.text);
+    }
+    let action = cb?.data || (message?.text || '').trim().split(/\s+/)[0].replace(/@[\w]+$/, '').replace(/^\//, '').toLowerCase();
+    if (action === 'addchannel' && String(chat) === user) {
+      if (this.config.adminTelegramId && user !== String(this.config.adminTelegramId)) return this.send(chat, 'Not authorized.', null);
+      const rest = (message?.text || '').trim().replace(/^\/addchannel(@\w+)?\s*/i, '');
+      if (!rest) return this.send(chat, 'Usage: /addchannel <channel_id> | <optional title>', null);
+      return this.completeAddChannel(user, rest);
+    }
     if (action === 'support' || action === 'support_ticket') {
       if (String(chat) !== user) return this.send(chat, 'Open a private chat with the bot to request support.', null);
       const link = token();
@@ -234,14 +309,13 @@ export class App {
       return this.send(chat, 'Channel membership is required.', keyboard);
     }
     if (action === 'check_membership' || action === 'start_verified') action = 'start';
-    const state = await this.store.snapshot(), progress = Number(state.progress[user] || 0), count = state.videos.length;
-    const percentage = count ? Math.min(100, Math.round(progress / count * 10000) / 100) : 0;
+    const state = await this.store.snapshot();
     // Direct play link from a media channel post: deliver this specific video in private chat.
     if (update.__playVideo) {
       const videoId = update.__playVideo;
       if (!state.videos.includes(videoId)) return this.send(chat, 'This video is no longer available.', null);
       const rateKey = `play_${user}`, last = state.rates[rateKey];
-      if (last && this.clock() - last < 2000) return this.send(chat, 'Please wait before requesting another video.');
+      if (last && this.clock() - last < 2000) return this.send(chat, 'Please wait a moment before opening another video link.');
       await this.store.transaction(s => { s.rates[rateKey] = this.clock(); });
       const result = await this.telegram.call('sendVideo', { chat_id: chat, video: videoId, caption: 'Video delivered!', protect_content: true });
       await this.store.transaction(s => {
@@ -253,50 +327,9 @@ export class App {
       return this.send(chat, 'Your video is ready.');
     }
     switch (action) {
-      case 'start': return this.send(chat, `Welcome, ${name}! Choose an action.`);
-      case 'help': return this.send(chat, '/next /random /stats /reset /premium /support /help');
-      case 'stats': return this.send(chat, `Progress: ${percentage}%\nVideos requested: ${Number(state.requests[user] || 0)}`, buttons([[['Reset progress','reset_confirm'],['Menu','start']]]));
-      case 'reset_confirm': return this.send(chat, 'Reset your progress?', buttons([[['Yes, reset','reset'],['Cancel','stats']]]));
-      case 'reset': await this.store.transaction(s => { s.progress[user] = 0; }); return this.send(chat, 'Progress reset.');
-      case 'next':
-      case 'random': {
-        const allowed = await this.store.transaction(s => {
-          const key = `${user}_${action}`, now = this.clock();
-          if (s.rates[key] && now - s.rates[key] < 2000) return false;
-          s.rates[key] = now; return true;
-        });
-        if (!allowed) return this.send(chat, 'Please wait before requesting another video.');
-        const delivered = await this.withLibrary(async () => {
-          const current = await this.store.snapshot(), size = current.videos.length;
-          const index = action === 'next' ? Number(current.progress[user] || 0) : Math.floor(Math.random() * size);
-          if (!size || index >= size) return size ? 'complete' : 'empty';
-          const result = await this.telegram.call('sendVideo', { chat_id: chat, video: current.videos[index], caption: 'Video delivered!', protect_content: true });
-          await this.store.transaction(s => {
-            if (action === 'next') s.progress[user] = index + 1;
-            s.requests[user] = Number(s.requests[user] || 0) + 1;
-            const today = new Date(this.clock()).toISOString().slice(0, 10);
-            s.dailyVideos[today] = Number(s.dailyVideos[today] || 0) + 1;
-            if (result?.message_id) s.queue.push({ id: token(), chat_id: chat, message_id: result.message_id, delete_time: this.clock() + 15 * 60000, type: 'video', attempts: 0 });
-            this.rememberUpdate(s, update.update_id);
-          });
-          return 'sent';
-        });
-        if (delivered !== 'sent') return this.send(chat, delivered === 'complete' ? 'You have completed the video library. Try /premium.' : 'No videos are available.');
-        return this.send(chat, 'Your video is ready.');
-      }
-      case 'premium':
-      case 'premium_access': {
-        if (percentage < 100) return this.send(chat, 'Complete the video library to unlock premium access.');
-        const active = state.premium[user];
-        if (active?.expires_at > this.clock()) return this.send(chat, 'Your premium access is active.', { inline_keyboard: [[{ text: 'Open premium', url: active.short_url }]] });
-        try {
-          const url = await this.makeLink(user, name, 'premium');
-          return this.send(chat, 'Your premium access is valid for 24 hours.', { inline_keyboard: [[{ text: 'Open premium', url }]] });
-        } catch { return this.send(chat, 'Premium access is temporarily unavailable.'); }
-      }
-      case 'request_verification': return this.send(chat, 'Your verification is already active.');
-      case 'retry': return this.send(chat, 'Choose an action.');
-      default: return this.send(chat, 'Unknown command. Use /help.');
+      case 'start': return this.send(chat, `Welcome, ${name}! Open a video link from a media channel to watch it here.`);
+      case 'help': return this.send(chat, 'Open a video link from a media channel to watch it here. Use /support for help.');
+      default: return this.send(chat, 'Open a video link from a media channel to watch it here.');
     }
   }
   async createReply(ticketId, text, actor) {
