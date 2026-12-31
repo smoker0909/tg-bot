@@ -3,10 +3,11 @@ import path from 'node:path';
 
 export const initialState = () => ({
   videos: [], progress: {}, requests: {}, verification: {}, premium: {},
-  tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {}
+  tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {},
+  channels: [], videoMeta: {}, videoLinks: {}, activeVideo: '', activeMessages: {}, playLinks: {}
 });
-const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits'];
-const arrays = ['videos','tickets','broadcasts','queue','logs'];
+const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks'];
+const arrays = ['videos','tickets','broadcasts','queue','logs','channels'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const identifier = value => (typeof value === 'string' && value.length > 0) || (Number.isSafeInteger(value));
@@ -17,6 +18,12 @@ export function validateState(state) {
   if (state.tickets && state.tickets.some(t => !isRecord(t) || (t.replies != null && (!Array.isArray(t.replies) || t.replies.some(r => !isRecord(r)))) || (t.notifications != null && (!isRecord(t.notifications) || Object.values(t.notifications).some(n => !isRecord(n)))))) throw new Error('Invalid state field: tickets');
   if (state.broadcasts && state.broadcasts.some(b => !isRecord(b) || !Array.isArray(b.recipients) || b.recipients.some(r => !isRecord(r)))) throw new Error('Invalid state field: broadcasts');
   if (state.videos && state.videos.some(v => typeof v !== 'string' || !v)) throw new Error('Invalid state field: videos');
+  if (state.channels && state.channels.some(c => !isRecord(c) || typeof c.id !== 'string' || !c.id)) throw new Error('Invalid state field: channels');
+  if (state.videoMeta && Object.values(state.videoMeta).some(v => !isRecord(v))) throw new Error('Invalid state field: videoMeta');
+  if (state.videoLinks && Object.values(state.videoLinks).some(v => typeof v !== 'string')) throw new Error('Invalid state field: videoLinks');
+  if (state.activeMessages && Object.values(state.activeMessages).some(v => !isRecord(v))) throw new Error('Invalid state field: activeMessages');
+  if (state.playLinks && Object.values(state.playLinks).some(v => !isRecord(v) || !Number.isFinite(v.expires_at))) throw new Error('Invalid state field: playLinks');
+  if (state.activeVideo != null && typeof state.activeVideo !== 'string') throw new Error('Invalid state field: activeVideo');
   for (const name of ['progress','requests','dailyVideos']) {
     if (state[name] && Object.values(state[name]).some(v => !count(v))) throw new Error(`Invalid state field: ${name}`);
   }
