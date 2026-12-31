@@ -1,6 +1,6 @@
 # Vercel adaptation — setup and limitations
 
-This is an **offline-mocked serverless adaptation**, not a deployed or live-verified service. Do not point a live bot at it until a separate staging test succeeds. The original PHP and its credentials are not used.
+This is a **serverless adaptation with offline mocked tests**. Live deployment verification is tracked separately. Do not point a live bot at it until a separate staging test succeeds. The original PHP and its credentials are not used.
 
 ## Required services
 
