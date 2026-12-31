@@ -85,7 +85,7 @@ export class App {
     let meta = { thumb: (video.thumb && video.thumb.file_id) || '', caption: '' };
     try {
       const info = await this.telegram.call('getFile', { file_id: video.file_id });
-      if (info?.file_path) meta.url = `https://api.telegram.org/file/bot${this.config.botToken}/${info.file_path}`;
+      if (info?.file_path) meta.file_path = String(info.file_path).slice(0, 500);
     } catch { /* metadata lookup is best-effort */ }
     return meta;
   }
@@ -106,7 +106,7 @@ export class App {
       st.videoMeta[id] = {
         ...prev,
         thumb: meta.thumb || prev.thumb || '',
-        url: meta.url || prev.url || '',
+        file_path: meta.file_path || prev.file_path || '',
         caption: typeof post.caption === 'string' ? post.caption.slice(0, 900) : (prev.caption || ''),
         source_channel: channelId,
         added_at: prev.added_at || new Date(this.clock()).toISOString()
