@@ -32,7 +32,7 @@ async function initialize() {
   if (!['postgres:', 'postgresql:'].includes(db.protocol) || !db.hostname || !db.username || !db.password) throw new Error('Invalid DATABASE_URL');
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(secret)) throw new Error('CRON_SECRET must contain 32–256 letters, digits, underscore or hyphen');
   // Avoid connection-string SSL parameters overriding the verified TLS setting.
-  for (const key of ['sslmode','sslcert','sslkey','sslrootcert']) db.searchParams.delete(key);
+  for (const key of ['sslmode','sslcert','sslkey','sslrootcert','channel_binding']) db.searchParams.delete(key);
   const { Pool } = await import('pg');
   const pool = new Pool({ connectionString:db.href, ssl:{rejectUnauthorized:true}, max:4, connectionTimeoutMillis:10000, idleTimeoutMillis:10000 });
   const store = await new PostgresStore(pool).init();
@@ -43,7 +43,9 @@ export default async function handler(req, res) {
   try {
     if (!handlerPromise) handlerPromise = initialize().catch(e => { handlerPromise = undefined; throw e; });
     return await (await handlerPromise)(req, res);
-  } catch {
+  } catch (e) {
+    const message = String(e?.message || e).replace(/postgres(?:ql)?:\/\/[^\s]+/gi, '[redacted database URL]').slice(0, 500);
+    console.error('Initialization failed:', e?.code || e?.name || 'Error', message);
     res.statusCode = 503;
     res.end('Service configuration or database unavailable');
   }
