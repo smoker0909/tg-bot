@@ -278,6 +278,7 @@ export function createServer(app, config) {
         // Serve the SPA admin page
         if (req.method !== 'GET' || !['/admin', '/admin/', '/admin/index.php'].includes(url.pathname)) return json(res, 404, { error: 'Not found' });
         const adminHtml = renderAdminPage(validSession.csrf, { serverless: config.serverless, channelId: config.channelId, botUsername: config.botUsername, baseUrl: config.baseUrl });
+        res.setHeader('content-security-policy', "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
         return html(res, 200, 'Admin', adminHtml);
       }
 
