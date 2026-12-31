@@ -99,21 +99,19 @@ export class App {
     const id = video.file_id;
     if (typeof id !== 'string' || !id || id.length > 1024) return;
     if (!isMain && !s.channels.some(c => String(c.id) === channelId)) return;
-    await this.withLibrary(async () => {
-      const meta = await this.extractVideoMeta(video);
-      await this.store.transaction(st => {
-        if (!st.videos.includes(id)) st.videos.push(id);
-        const prev = st.videoMeta[id] || {};
-        st.videoMeta[id] = {
-          ...prev,
-          thumb: meta.thumb || prev.thumb || '',
-          url: meta.url || prev.url || '',
-          caption: typeof post.caption === 'string' ? post.caption.slice(0, 900) : (prev.caption || ''),
-          source_channel: channelId,
-          added_at: prev.added_at || new Date(this.clock()).toISOString()
-        };
-      });
-    });
+    const meta = await this.extractVideoMeta(video);
+    await this.withLibrary(() => this.store.transaction(st => {
+      if (!st.videos.includes(id)) st.videos.push(id);
+      const prev = st.videoMeta[id] || {};
+      st.videoMeta[id] = {
+        ...prev,
+        thumb: meta.thumb || prev.thumb || '',
+        url: meta.url || prev.url || '',
+        caption: typeof post.caption === 'string' ? post.caption.slice(0, 900) : (prev.caption || ''),
+        source_channel: channelId,
+        added_at: prev.added_at || new Date(this.clock()).toISOString()
+      };
+    }));
   }
   async setActiveVideo(videoId) {
     const s = await this.store.snapshot();
