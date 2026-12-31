@@ -3,6 +3,7 @@ import { token, equal, escapeHtml as esc } from './services.js';
 import { videoHealth } from './video-health.js';
 import { legacyStats, readActions, writeActions, readAdminAction, performAdminAction } from './admin-actions.js';
 import { renderAdminPage } from './admin-ui.js';
+import { renderPublicPage, renderMessagePage } from './public-ui.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 class RequestError extends Error {
@@ -70,20 +71,39 @@ export function createServer(app, config) {
       if (url.pathname === '/verification' && req.method === 'GET') {
         const user = url.searchParams.get('user'), raw = url.searchParams.get('token');
         const ok = await app.canVerify(user, raw);
-        return html(res, ok ? 200 : 403, 'Verification', ok ? `<h1>Confirm verification</h1><p>Confirm to activate access. The link is a bearer credential; do not share it.</p><form method="post" action="/verification"><input type="hidden" name="user" value="${esc(user)}"><input type="hidden" name="token" value="${esc(raw)}"><button>Confirm verification</button></form>` : '<h1>Invalid or expired link</h1><p>Request a new link in the bot.</p>');
+        return html(res, ok ? 200 : 403, 'Verification', ok
+          ? renderPublicPage({ title: 'Verification', body: `<div class="card-head"><h1>Confirm verification</h1><p class="sub">Confirm to activate access. This link is a bearer credential; do not share it.</p></div><div class="card-body"><form method="post" action="/verification"><input type="hidden" name="user" value="${esc(user)}"><input type="hidden" name="token" value="${esc(raw)}"><button>Confirm verification</button></form></div>` })
+          : renderMessagePage({ title: 'Verification', heading: 'Invalid or expired link', message: 'Request a new link in the bot.', ok: false, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
       }
       if (url.pathname === '/verification' && req.method === 'POST') {
         const b = await readBody(req);
         const ok = await app.verify(b.user, b.token);
-        return html(res, ok ? 200 : 403, 'Verification', `<h1>${ok ? 'Verification complete' : 'Invalid or expired link'}</h1><p>${ok ? 'Your access expires 24 hours after the link was created.' : 'Request a new link in the bot.'}</p><a href="https://t.me/${esc(config.botUsername)}">Return to bot</a>`);
+        return html(res, ok ? 200 : 403, 'Verification', ok
+          ? renderMessagePage({ title: 'Verification', heading: 'Verification complete', message: 'Your access expires 24 hours after the link was created.', ok: true, linkUrl: `https://t.me/${esc(config.botUsername)}` })
+          : renderMessagePage({ title: 'Verification', heading: 'Invalid or expired link', message: 'Request a new link in the bot.', ok: false, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
       }
       if (url.pathname === '/premium' && req.method === 'GET') {
         const s = await app.store.snapshot(), p = s.premium[url.searchParams.get('user')];
         const ok = p && p.expires_at > app.clock() && equal(p.token, url.searchParams.get('token'));
-        return html(res, ok ? 200 : 403, 'Premium', ok ? `<h1>Premium access active</h1><p>Welcome ${esc(p.user_name)}. Expires ${esc(new Date(p.expires_at).toISOString())}.</p><p>Premium content has not been configured.</p>` : '<h1>Invalid or expired link</h1>');
+        return html(res, ok ? 200 : 403, 'Premium', ok
+          ? renderMessagePage({ title: 'Premium', heading: 'Premium access active', message: `Welcome ${esc(p.user_name)}. Expires ${esc(new Date(p.expires_at).toISOString())}.`, ok: true })
+          : renderMessagePage({ title: 'Premium', heading: 'Invalid or expired link', message: 'Request a new link in the bot.', ok: false, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
       }
       if (url.pathname === '/support' && req.method === 'GET') {
-        return html(res, 200, 'Support', `<h1>Support ticket</h1><p>Do not submit secrets. Only tickets opened from a private bot support link can receive Telegram replies. Links are single-use and expire in 30 minutes.</p><form method="post" action="/support"><input type="hidden" name="link" value="${esc(url.searchParams.get('link') || '')}"><input name="name" placeholder="Name" value="${esc(url.searchParams.get('name') || '')}" required><input name="telegramId" placeholder="Telegram ID" value="${esc(url.searchParams.get('user_id') || '')}" required>${field('email','Email (optional)').replace(' required','')}<select name="category"><option>technical_issues</option><option>channel</option><option>video</option><option>other</option></select><select name="priority"><option>normal</option><option>low</option><option>high</option></select>${field('subject','Subject')}<textarea name="description" placeholder="Description" required></textarea><button>Submit</button></form>`);
+        const sel = (name, options, current) => `<select name="${name}">${options.map(o => `<option value="${o}"${o === current ? ' selected' : ''}>${o.replace(/_/g, ' ')}</option>`).join('')}</select>`;
+        return html(res, 200, 'Support', renderPublicPage({
+          title: 'Support', wide: true,
+          body: `<div class="card-head"><span class="pill">💬 Support</span><h1>Open a support ticket</h1><p class="sub">Tell us what happened and our team will reply in Telegram. Do not submit passwords or secrets.</p></div>
+<div class="card-body"><form method="post" action="/support">
+<input type="hidden" name="link" value="${esc(url.searchParams.get('link') || '')}">
+<div class="grid2"><div class="field"><label>Name</label><input name="name" placeholder="Name" value="${esc(url.searchParams.get('name') || '')}" required></div><div class="field"><label>Telegram ID</label><input name="telegramId" placeholder="Telegram ID" value="${esc(url.searchParams.get('user_id') || '')}" required></div></div>
+<div class="field"><label>Email <span style="text-transform:none;font-weight:400">(optional)</span></label><input name="email" type="email" placeholder="you@example.com"></div>
+<div class="grid2"><div class="field"><label>Category</label>${sel('category', ['technical_issues','channel','video','other'], 'technical_issues')}</div><div class="field"><label>Priority</label>${sel('priority', ['normal','low','high'], 'normal')}</div></div>
+<div class="field"><label>Subject</label><input name="subject" placeholder="Short summary" required></div>
+<div class="field"><label>Description</label><textarea name="description" placeholder="Describe the issue in detail" required></textarea></div>
+<button type="submit">Submit ticket</button>
+</form><p class="note">Only tickets opened from a private bot support link can receive Telegram replies. Links are single-use and expire in 30 minutes.</p></div>`
+        }));
       }
       if (url.pathname === '/support' && req.method === 'POST') {
         const now = Date.now();
@@ -116,11 +136,11 @@ export function createServer(app, config) {
             if (kind === 'user') confirmation = status === 'sent' ? 'A Telegram confirmation was sent.' : 'Telegram confirmation could not be confirmed; your ticket is saved.';
           } catch { if (kind === 'user') confirmation = 'Telegram confirmation could not be confirmed; your ticket is saved.'; }
         }
-        return html(res, 201, 'Ticket created', `<h1>Ticket created</h1><p>${esc(ticket.ticket_id)}</p><p>${esc(confirmation)}</p>`);
+        return html(res, 201, 'Ticket created', renderMessagePage({ title: 'Ticket created', heading: 'Ticket created', message: `Your reference: <code>${esc(ticket.ticket_id)}</code><br>${esc(confirmation)}`, ok: true, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
       }
 
       // Admin login
-      if (url.pathname === '/admin/login' && req.method === 'GET') return html(res, 200, 'Admin login', `<h1>Admin login</h1><form method="post">${field('username','Username')}${field('password','Password','password')}<button>Sign in</button></form>`);
+      if (url.pathname === '/admin/login' && req.method === 'GET') return html(res, 200, 'Admin login', renderPublicPage({ title: 'Admin login', body: `<div class="card-head"><span class="pill">🔐 Admin</span><h1>Sign in to admin panel</h1><p class="sub">Manage videos, channels, users and support.</p></div><div class="card-body"><form method="post"><div class="field"><label>Username</label>${field('username','Username')}</div><div class="field"><label>Password</label>${field('password','Password','password')}</div><button type="submit">Sign in</button></form></div>` }));
       if (url.pathname === '/admin/login' && req.method === 'POST') {
         const b = await readBody(req);
         const sid = token(), csrf = token(), now = Date.now();
@@ -133,8 +153,8 @@ export function createServer(app, config) {
           s.adminSessions[sid] = { csrf, expires: now + 8 * 3600000 };
           return 'ok';
         });
-        if (login === 'limited') return html(res, 429, 'Login', '<h1>Too many attempts</h1>');
-        if (login !== 'ok') return html(res, 403, 'Login', '<h1>Invalid credentials</h1>');
+        if (login === 'limited') return html(res, 429, 'Login', renderMessagePage({ title: 'Login', heading: 'Too many attempts', message: 'Please wait 15 minutes before trying again.', ok: false }));
+        if (login !== 'ok') return html(res, 403, 'Login', renderMessagePage({ title: 'Login', heading: 'Invalid credentials', message: 'Check your username and password.', ok: false, linkUrl: '/admin/login', linkText: 'Try again' }));
         res.setHeader('set-cookie', `sid=${sid}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=28800${config.secureCookies ? '; Secure' : ''}`);
         return redirect(res, '/admin');
       }
@@ -200,7 +220,7 @@ export function createServer(app, config) {
             const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post'] });
             return json(res, 200, result);
           }
-          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'add-video': 'add_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel', 'set-active-video': 'set_active_video', 'clear-active-video': 'clear_active_video', 'post-active': 'post_active' };
+          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'add-video': 'add_video', 'post-video': 'post_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel' };
           if (!Object.hasOwn(actions, action)) return json(res, 404, { error: 'Unknown action' });
           const result = await performAdminAction(app, actions[action], b);
           return json(res, result.success ? 200 : 400, result);
@@ -219,11 +239,11 @@ export function createServer(app, config) {
             return json(res, 200, { ...vh, last_checked: s.videoCheck?.checked_at || null });
           }
           if (resource === 'media-channels') {
-            return json(res, 200, { channels: s.channels || [], main_channel: config.channelId || '', active_video: s.activeVideo || '', active_messages: s.activeMessages || {} });
+            return json(res, 200, { channels: s.channels || [], main_channel: config.channelId || '', posts: s.channelPosts || {} });
           }
           if (resource === 'video-meta') {
             const videoId = url.searchParams.get('video_id') || '';
-            return json(res, 200, { video_id: videoId, meta: s.videoMeta?.[videoId] || null, active: !!videoId && s.activeVideo === videoId });
+            return json(res, 200, { video_id: videoId, meta: s.videoMeta?.[videoId] || null });
           }
           if (resource === 'queue-stats') return json(res, 200, { queue: s.queue });
           if (resource === 'tickets-stats') {
@@ -232,11 +252,25 @@ export function createServer(app, config) {
           }
           if (resource === 'videos') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
-            const limit = Math.min(config.serverless ? 2 : 50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
+            const limit = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
             const start = (page - 1) * limit;
             const videos = s.videos.slice(start, start + limit);
             const vh = videoHealth(s.videos);
-            return json(res, 200, { videos, total: s.videos.length, page, limit, health: vh, last_check: s.videoCheck || null });
+            const postsByVideo = {};
+            for (const [channelId, list] of Object.entries(s.channelPosts || {})) {
+              for (const p of list || []) {
+                if (!postsByVideo[p.video_id]) postsByVideo[p.video_id] = [];
+                postsByVideo[p.video_id].push({ channel_id: channelId, message_id: p.message_id, link: p.link, posted_at: p.posted_at });
+              }
+            }
+            const items = videos.map(file_id => ({
+              file_id,
+              thumb: s.videoMeta?.[file_id]?.thumb || '',
+              caption: s.videoMeta?.[file_id]?.caption || '',
+              added_at: s.videoMeta?.[file_id]?.added_at || null,
+              posts: postsByVideo[file_id] || []
+            }));
+            return json(res, 200, { videos, items, total: s.videos.length, page, limit, health: vh, last_check: s.videoCheck || null });
           }
           if (resource === 'users') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
