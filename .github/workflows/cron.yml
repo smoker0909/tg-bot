@@ -1,0 +1,30 @@
+name: Vercel bot cron
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tg-bot-cron
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Call protected cron endpoint
+        env:
+          CRON_URL: https://tg-bot-two-beige.vercel.app/api/cron
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -u
+          for i in $(seq 1 9); do
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -H "Authorization: Bearer $CRON_SECRET" "$CRON_URL" || true)
+            echo "tick $i: HTTP $code"
+            if [ "$i" -lt 9 ]; then sleep 60; fi
+          done
