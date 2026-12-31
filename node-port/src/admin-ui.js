@@ -159,6 +159,13 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
     <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="danger" id="confirmResetUser">Reset</button></div>
   </div>
 </div>
+<div class="modal-overlay" id="addChannelModal" style="display:none">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addChannelTitle">
+    <div class="modal-header"><h3 class="modal-title" id="addChannelTitle">Add Media Channel</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
+    <div class="modal-body"><div class="form-group"><label for="newChannelId">Channel ID or @username</label><input type="text" id="newChannelId" placeholder="-1001234567890 or @mychannel" autocomplete="off"></div><div class="form-group"><label for="newChannelTitle">Label (optional)</label><input type="text" id="newChannelTitle" placeholder="My channel" autocomplete="off"></div></div>
+    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="primary" id="confirmAddChannel">Add Channel</button></div>
+  </div>
+</div>
 <script>
 const csrf = ${JSON.stringify(csrf)};
 const config = ${JSON.stringify(cfg)};
@@ -172,6 +179,7 @@ const views = [
   {id:'support',label:'Support',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'},
   {id:'logs',label:'Logs',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>'},
   {id:'channel',label:'Channel',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>'},
+  {id:'channels',label:'Media Channels',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>'},
   {id:'settings',label:'Settings',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'}
 ];
 let deleteVideoId = null, resetUserId = null;
@@ -258,6 +266,7 @@ async function loadView(view){
       case 'support': await loadSupport(); break;
       case 'logs': await loadLogs(); break;
       case 'channel': await loadChannel(); break;
+      case 'channels': await loadChannels(); break;
       case 'settings': await loadSettings(); break;
     }
   }catch(e){
@@ -308,12 +317,14 @@ async function loadDashboard(){
 async function loadVideos(){
   const data = await api('videos?page='+currentPage+'&limit='+pageSize);
   if(!data) return;
-  const videos = data.videos || [], health = data.health || {}, check = data.last_check || null;
+  const videos = data.videos || [], check = data.last_check || null;
+  const channelsData = await api('media-channels') || { channels: [], active_video: '' };
   const rows = videos.map((v, i) => {
     const idx = (currentPage-1)*pageSize + i + 1;
-    return '<tr><td>'+idx+'</td><td class="code">'+escapeHtml(v)+'</td><td><div class="actions-cell"><button class="icon-btn danger" data-delete="'+escapeHtml(v)+'" title="Delete" aria-label="Delete video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button></div></td></tr>';
+    const active = channelsData.active_video === v;
+    return '<tr><td>'+idx+'</td><td><div style="display:flex;flex-direction:column;gap:.35rem"><code class="code" style="font-size:.75rem;word-break:break-all">'+escapeHtml(v)+'</code>'+(active?'<span class="badge badge-success" style="width:fit-content">Active on media channels</span>':'')+'</div></td><td><div class="actions-cell">'+(active?'<button class="icon-btn" disabled title="Currently active">▶</button>':'<button class="primary" style="padding:.35rem .7rem;font-size:.75rem" data-activate="'+escapeHtml(v)+'">Post to channels</button>')+'<button class="icon-btn danger" data-delete="'+escapeHtml(v)+'" title="Delete" aria-label="Delete video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button></div></td></tr>';
   }).join('');
-  const checkHtml = check ? '<div class="card" style="margin-bottom:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
+  const checkHtml = check ? '<div class="card" style="margin:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
   $('#app').innerHTML =
     '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos • Post to channel or add manually</p></div><button class="primary" id="addVideoBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add Video ID</button></div>' +
     '<div class="card-body" style="padding:0">'+checkHtml+
@@ -325,6 +336,12 @@ async function loadVideos(){
   $('#addVideoBtn')?.addEventListener('click', () => $('#addVideoModal').style.display = 'flex');
   $('#addVideoBtn2')?.addEventListener('click', () => $('#addVideoModal').style.display = 'flex');
   $$('button[data-delete]').forEach(btn => btn.addEventListener('click', () => { deleteVideoId = btn.dataset.delete; $('#deleteVideoId').textContent = deleteVideoId; $('#deleteVideoModal').style.display = 'flex'; }));
+  $$('button[data-activate]').forEach(btn => btn.addEventListener('click', async () => {
+    const id = btn.dataset.activate; btn.disabled = true; btn.textContent = 'Posting…';
+    const res = await api('set-active-video', { method: 'POST', body: JSON.stringify({ video_id: id }) });
+    if(res && res.success){ showToast('Posted to '+(Object.keys(res.posted||{}).length)+' channel(s)', 'success'); } else if(res){ showToast(res.message || 'Posting failed', 'error'); }
+    loadVideos();
+  }));
   $('#confirmAddVideo').addEventListener('click', async () => {
     const id = $('#newVideoId').value.trim(); if(!id) return showToast('Enter a file ID', 'error');
     const btn = $('#confirmAddVideo'); btn.disabled = true; btn.textContent = 'Adding…';
@@ -440,6 +457,38 @@ async function loadChannel(){
     if(res) showToast('Webhook registered: '+res.url, 'success');
     btn.disabled = false; btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>Register/Update Webhook';
     if(res) loadChannel();
+  });
+}
+
+async function loadChannels(){
+  const data = await api('media-channels');
+  if(!data) return;
+  const channels = data.channels || [], active = data.active_video || '';
+  const rows = channels.map(c => '<tr><td><code>'+escapeHtml(c.id)+'</code></td><td>'+escapeHtml(c.title||'—')+'</td><td>'+formatRelative(c.added_at)+'</td><td><button class="icon-btn danger" data-remove-channel="'+escapeHtml(c.id)+'" title="Remove" aria-label="Remove channel">✕</button></td></tr>').join('');
+  const activeMsg = data.active_messages || {};
+  const activeRows = Object.entries(activeMsg).map(([id, info]) => '<tr><td><code>'+escapeHtml(id)+'</code></td><td>'+escapeHtml(String(info.video_id||'').slice(0,30))+'…</td><td><a href="'+escapeHtml(info.link||'#')+'" target="_blank" rel="noopener">Open link</a></td><td>'+formatRelative(info.posted_at)+'</td></tr>').join('');
+  $('#app').innerHTML =
+    '<div class="content-grid">' +
+      '<section class="card"><div class="card-header"><div><h2 class="card-title">Media Channels</h2><p class="card-subtitle">'+(channels.length)+' extra channels • main channel '+(config.channelId||'not set')+' is always included</p></div><button class="primary" id="addChannelBtn">+ Add Channel</button></div>' +
+      '<div class="card-body" style="padding:0">'+(rows?'<div class="data-table-container"><table><thead><tr><th>Channel ID</th><th>Label</th><th>Added</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<div class="empty"><div class="empty-icon">📡</div><h3 style="margin:0 0 .5rem">No extra channels</h3><p style="margin:0;color:var(--muted)">Add channels where the active video will be posted with a play link.</p></div>')+'</div></section>' +
+      '<section class="card"><div class="card-header"><h2 class="card-title">Active Video Post</h2></div><div class="card-body">'+(active?'<p style="margin:0 0 .75rem">Active video: <code>'+escapeHtml(active)+'</code></p>':'<p style="margin:0 0 .75rem;color:var(--muted)">No active video. Pick one in Videos.</p>')+
+      (activeRows?'<div class="data-table-container"><table><thead><tr><th>Channel</th><th>Video</th><th>Link</th><th>Posted</th></tr></thead><tbody>'+activeRows+'</tbody></table></div>':'')+
+      '<p style="margin:1rem 0 0;color:var(--muted);font-size:.8rem">Bot needs admin rights in each channel to post and delete messages. Only one active video plays at a time; selecting a new one removes previous posts.</p></div></section>' +
+    '</div>';
+  setupModals();
+  $('#addChannelBtn')?.addEventListener('click', () => $('#addChannelModal').style.display = 'flex');
+  $$('button[data-remove-channel]').forEach(btn => btn.addEventListener('click', async () => {
+    if(!confirm('Remove channel '+btn.dataset.removeChannel+'?')) return;
+    const res = await api('remove-channel', { method: 'POST', body: JSON.stringify({ channel_id: btn.dataset.removeChannel }) });
+    if(res && res.success){ showToast('Channel removed', 'success'); loadChannels(); }
+  }));
+  $('#confirmAddChannel')?.addEventListener('click', async () => {
+    const id = $('#newChannelId').value.trim(); if(!id) return showToast('Enter a channel ID', 'error');
+    const title = $('#newChannelTitle').value.trim();
+    const btn = $('#confirmAddChannel'); btn.disabled = true; btn.textContent = 'Adding…';
+    const res = await api('add-channel', { method: 'POST', body: JSON.stringify({ channel_id: id, title }) });
+    if(res && res.success){ showToast('Channel added', 'success'); $('#addChannelModal').style.display = 'none'; $('#newChannelId').value=''; $('#newChannelTitle').value=''; loadChannels(); }
+    btn.disabled = false; btn.textContent = 'Add Channel';
   });
 }
 
