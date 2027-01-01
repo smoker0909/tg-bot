@@ -8,6 +8,7 @@ export async function runJobs(app) {
     for (const group of ['verification','premium']) for (const [id, v] of Object.entries(s[group])) if (v.expires_at <= now || (group === 'verification' && v.used_at)) delete s[group][id];
     for (const [key, time] of Object.entries(s.rates)) if (time < now - 86400000) delete s.rates[key];
     for (const [user, link] of Object.entries(s.supportLinks)) if (link.expires_at <= now) delete s.supportLinks[user];
+    app.purgeDueDeletions(s, now);
     const wallNow = Date.now();
     for (const [id, session] of Object.entries(s.adminSessions)) if (session.expires <= wallNow) delete s.adminSessions[id];
     for (const [key, value] of Object.entries(s.httpLimits)) {
