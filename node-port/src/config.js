@@ -29,6 +29,8 @@ export function loadConfig(env) {
   if (/\s/.test(gplinksKey) || gplinksKey.length > 512) throw new Error('Invalid GPLINKS_API_KEY');
   const adminTelegramId = env.ADMIN_TELEGRAM_ID || '';
   if (adminTelegramId && !/^[1-9]\d{0,19}$/.test(adminTelegramId)) throw new Error('Invalid ADMIN_TELEGRAM_ID');
+  const supportMiniAppName = env.SUPPORT_MINI_APP_NAME || '';
+  if (supportMiniAppName && !/^[A-Za-z0-9_]{3,30}$/.test(supportMiniAppName)) throw new Error('Invalid SUPPORT_MINI_APP_NAME');
   const channelId = env.CHANNEL_ID || '', channelJoinUrl = env.CHANNEL_JOIN_URL || '';
   if (!!channelId !== !!channelJoinUrl) throw new Error('Set both CHANNEL_ID and CHANNEL_JOIN_URL, or leave both empty');
   if (channelId && !/^(?:-[1-9]\d{0,19}|@[A-Za-z0-9_]{5,32})$/.test(channelId)) throw new Error('Invalid CHANNEL_ID');
@@ -38,5 +40,5 @@ export function loadConfig(env) {
   const host = env.HOST || '127.0.0.1';
   if (/\s/.test(host) || host.length > 255) throw new Error('Invalid HOST');
   const dataDir = path.resolve(env.DATA_DIR || './data');
-  return { baseUrl: base.origin, botToken, botUsername, webhookSecret, adminUsername, adminPassword, gplinksKey, adminTelegramId, channelId, channelJoinUrl, secureCookies: true, port: Number(portText), host, dataDir };
+  return { baseUrl: base.origin, botToken, botUsername, webhookSecret, adminUsername, adminPassword, gplinksKey, adminTelegramId, supportMiniAppName, channelId, channelJoinUrl, secureCookies: true, port: Number(portText), host, dataDir };
 }
