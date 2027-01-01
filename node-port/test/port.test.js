@@ -475,6 +475,81 @@ test('admin users API shows tracked user identity, membership, quota status and 
   assert.equal(data.summary.free_exhausted, 0);
 });
 
+test('leaving the bot or a required channel deletes stored user data', async t => {
+  const f = await fixture(t);
+  const seedUser = id => ({
+    name: `User ${id}`, username: `user_${id}`, first_seen: '2026-01-01T00:00:00.000Z',
+    last_seen: '2026-01-01T00:00:00.000Z', membership_ok: true, membership_checked_at: '2026-01-01T00:00:00.000Z'
+  });
+  await f.store.transaction(s => {
+    s.membershipChannels = [{ id: '-100555', title: 'Members', join_url: 'https://t.me/members', active: true }];
+    s.videos = ['video-one'];
+    s.users['1'] = seedUser('1'); s.users['2'] = seedUser('2');
+    s.progress['1'] = 1; s.progress['2'] = 0;
+    s.requests['1'] = 2; s.requests['2'] = 1;
+    s.playAccess['1'] = { free_used: 3, pass_started_at: 0, pass_expires_at: 0, pass_used: 0, passes: 0 };
+    s.playAccess['2'] = { free_used: 1, pass_started_at: 0, pass_expires_at: 0, pass_used: 0, passes: 0 };
+    s.verification['1'] = { user_name: 'User 1', token: 'a'.repeat(32), expires_at: 1800000000000 };
+    s.verification['2'] = { user_name: 'User 2', token: 'b'.repeat(32), expires_at: 1800000000000 };
+    s.premium['1'] = { user_name: 'User 1', expires_at: 1800000000000 };
+    s.supportLinks['1'] = { token: 'link1', expires_at: 1800000000000 };
+    s.pending['1'] = { type: 'set_thumb', video_id: 'video-one', at: 1 };
+    s.rates['play_1'] = 1; s.rates['play_2'] = 2;
+    s.queue.push(
+      { id: 'q1', chat_id: 1, message_id: 10, delete_time: 1800000000000, type: 'video', attempts: 0 },
+      { id: 'q2', chat_id: 2, message_id: 11, delete_time: 1800000000000, type: 'video', attempts: 0 }
+    );
+    s.tickets.push(
+      { ticket_id: 'T1', name: 'User 1', telegram_id: '1', verified_telegram_id: '1', replies: [] },
+      { ticket_id: 'T2', name: 'User 2', telegram_id: '2', verified_telegram_id: '2', replies: [] }
+    );
+    s.broadcasts.push({ id: 'B1', recipients: [{ user: '1', status: 'sent' }, { user: '2', status: 'sent' }] });
+  });
+
+  // Leaving an unrelated channel does not delete anything.
+  await f.app.handleUpdate({ update_id: 1, chat_member: {
+    chat: { id: -100999, type: 'channel' },
+    old_chat_member: { user: { id: 1, is_bot: false }, status: 'member' },
+    new_chat_member: { user: { id: 1, is_bot: false }, status: 'left' }
+  } });
+  assert.ok((await f.store.snapshot()).users['1']);
+
+  // Leaving a required channel deletes that user's data only.
+  await f.app.handleUpdate({ update_id: 2, chat_member: {
+    chat: { id: -100555, type: 'channel' },
+    old_chat_member: { user: { id: 1, is_bot: false }, status: 'member' },
+    new_chat_member: { user: { id: 1, is_bot: false }, status: 'left' }
+  } });
+  let s = await f.store.snapshot();
+  for (const group of ['users', 'progress', 'requests', 'playAccess', 'verification', 'premium', 'supportLinks', 'pending']) {
+    assert.equal(s[group]['1'], undefined, `${group} should be deleted`);
+  }
+  assert.equal(s.rates['play_1'], undefined);
+  assert.equal(s.rates['play_2'], 2);
+  assert.deepEqual(s.queue.map(q => q.id), ['q2']);
+  assert.deepEqual(s.tickets.map(t => t.ticket_id), ['T2']);
+  assert.deepEqual(s.broadcasts[0].recipients.map(r => r.user), ['2']);
+  assert.equal(s.users['2'].name, 'User 2');
+  assert.equal(s.progress['2'], 0);
+  assert.equal(s.playAccess['2'].free_used, 1);
+
+  // Blocking the bot deletes the remaining user's data.
+  await f.app.handleUpdate({ update_id: 3, my_chat_member: {
+    chat: { id: 2, type: 'private' },
+    from: { id: 2 },
+    old_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'member' },
+    new_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'kicked' }
+  } });
+  s = await f.store.snapshot();
+  for (const group of ['users', 'progress', 'requests', 'playAccess', 'verification', 'supportLinks']) {
+    assert.equal(s[group]['2'], undefined, `${group} should be deleted`);
+  }
+  assert.equal(s.rates['play_2'], undefined);
+  assert.equal(s.queue.length, 0);
+  assert.equal(s.tickets.length, 0);
+  assert.equal(s.broadcasts[0].recipients.length, 0);
+});
+
 function miniInitData(botToken, userId, authDate) {
   const params = { auth_date: String(authDate), user: JSON.stringify({ id: userId, first_name: 'Tester' }) };
   const payload = Object.keys(params).sort().map(key => `${key}=${params[key]}`).join('\n');
