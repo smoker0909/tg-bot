@@ -3,6 +3,9 @@ import { renderTextThumbnail } from './thumbnails.js';
 
 const DAY = 86400000;
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
+const VIDEO_BUTTON_TEXT = '🎬 Get Video';
+const videoCaption = meta => (typeof meta?.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : 'Tap the button below to watch this video.').slice(0, 800);
+const videoButton = url => ({ inline_keyboard: [[{ text: VIDEO_BUTTON_TEXT, url }]] });
 const menu = buttons([[['💬 Support','support_ticket']]]);
 
 export class App {
@@ -157,7 +160,7 @@ export class App {
     const s = await this.store.snapshot();
     if (!s.videos.includes(videoId)) return { success: false, message: 'Video not found in library', posted: {}, failed: {} };
     const meta = s.videoMeta[videoId] || {};
-    const captionBase = typeof meta.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : '🎬 Tap the link to watch this video';
+    const caption = videoCaption(meta);
     const posted = {}, failed = {};
     for (const rawId of channelIds || []) {
       const channelId = String(rawId);
@@ -165,10 +168,10 @@ export class App {
       try {
         const linkToken = token().slice(0, 32);
         const botUrl = `https://t.me/${this.config.botUsername}?start=play_${linkToken}`;
-        const caption = captionBase.slice(0, 800) + `\n\n▶️ ${botUrl}`;
+        const reply_markup = videoButton(botUrl);
         let msg = null;
-        if (meta.thumb) msg = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption }).catch(() => null);
-        if (!msg) msg = await this.telegram.call('sendMessage', { chat_id: channelId, text: caption });
+        if (meta.thumb) msg = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, reply_markup }).catch(() => null);
+        if (!msg) msg = await this.telegram.call('sendMessage', { chat_id: channelId, text: caption, reply_markup });
         await this.store.transaction(st => {
           st.playLinks[linkToken] = { video_id: videoId, channel_id: channelId, created_at: new Date(this.clock()).toISOString(), expires_at: this.clock() + 30 * 86400000 };
           if (!Array.isArray(st.channelPosts[channelId])) st.channelPosts[channelId] = [];
@@ -178,6 +181,49 @@ export class App {
       } catch (e) { failed[channelId] = String(e?.message || e).slice(0, 200); }
     }
     return { success: Object.keys(posted).length > 0 && Object.keys(failed).length === 0, posted, failed };
+  }
+  async refreshChannelPosts() {
+    const s = await this.store.snapshot();
+    const result = { updated: 0, unchanged: 0, failed: 0, errors: [] };
+    for (const [channelId, posts] of Object.entries(s.channelPosts || {})) {
+      for (const post of posts || []) {
+        if (!post?.token || !post?.message_id) { result.unchanged++; continue; }
+        const botUrl = `https://t.me/${this.config.botUsername}?start=play_${post.token}`;
+        const caption = videoCaption(s.videoMeta?.[post.video_id] || {});
+        const reply_markup = videoButton(botUrl);
+        let outcome = 'failed', failure = '';
+        try {
+          try {
+            await this.telegram.call('editMessageCaption', { chat_id: channelId, message_id: post.message_id, caption, reply_markup });
+            outcome = 'updated';
+          } catch (captionError) {
+            const captionMessage = String(captionError?.message || captionError);
+            if (/message is not modified/i.test(captionMessage)) outcome = 'unchanged';
+            else {
+              try {
+                await this.telegram.call('editMessageText', { chat_id: channelId, message_id: post.message_id, text: caption, reply_markup });
+                outcome = 'updated';
+              } catch (textError) {
+                const textMessage = String(textError?.message || textError);
+                if (/message is not modified/i.test(textMessage)) outcome = 'unchanged';
+                else failure = textMessage;
+              }
+            }
+          }
+          if (outcome === 'updated' && post.link !== botUrl) {
+            await this.store.transaction(st => {
+              const target = (st.channelPosts?.[channelId] || []).find(p => p.id === post.id);
+              if (target) target.link = botUrl;
+            });
+          }
+        } catch (e) { outcome = 'failed'; failure = String(e?.message || e); }
+        if (outcome === 'failed') {
+          result.failed++;
+          result.errors.push({ channel_id: channelId, message_id: post.message_id, error: failure.slice(0, 180) });
+        } else result[outcome]++;
+      }
+    }
+    return result;
   }
   async deleteVideo(videoId) {
     const posts = [];
