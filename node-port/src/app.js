@@ -2,9 +2,9 @@ import { token, equal } from './services.js';
 import { renderTextThumbnail } from './thumbnails.js';
 
 const DAY = 86400000;
-const FREE_DEMO_VIDEOS = 3;
-const PASS_VIDEO_LIMIT = 20;
-const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
+export const FREE_DEMO_VIDEOS = 3;
+export const PASS_VIDEO_LIMIT = 20;
+export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
 const VIDEO_BUTTON_TEXT = '🎬 Get Video';
 const videoCaption = meta => (typeof meta?.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : 'Tap the button below to watch this video.').slice(0, 800);
@@ -161,6 +161,26 @@ export class App {
     s.updates[key] = this.clock();
     const keys = Object.keys(s.updates);
     for (const k of keys.slice(0, Math.max(0, keys.length - 2000))) delete s.updates[k];
+  }
+  rememberUser(s, user, from, membershipOk) {
+    if (!/^\d{1,20}$/.test(user)) return;
+    if (!s.users) s.users = {};
+    const nowIso = new Date(this.clock()).toISOString();
+    const prev = s.users[user] || {};
+    const fullName = [from?.first_name, from?.last_name].filter(part => typeof part === 'string' && part.trim()).join(' ').trim().slice(0, 120);
+    const username = typeof from?.username === 'string' ? from.username.trim().replace(/^@/, '').slice(0, 64) : '';
+    const next = {
+      ...prev,
+      name: fullName || prev.name || '',
+      username: username || prev.username || '',
+      first_seen: prev.first_seen || nowIso,
+      last_seen: nowIso
+    };
+    if (typeof membershipOk === 'boolean') {
+      next.membership_ok = membershipOk;
+      next.membership_checked_at = nowIso;
+    }
+    s.users[user] = next;
   }
   mediaChannelIds(s) {
     const ids = new Set();
@@ -511,7 +531,10 @@ export class App {
       if (key && (await this.store.snapshot()).updates[key]) return;
       try {
         await this.dispatch(update, user, chat, name);
-        if (key) await this.store.transaction(s => this.rememberUpdate(s, key));
+        await this.store.transaction(s => {
+          if (key) this.rememberUpdate(s, key);
+          this.rememberUser(s, user, from, update.__membershipOk);
+        });
       } finally {
         if (update.callback_query?.id) await this.telegram.call('answerCallbackQuery', { callback_query_id: update.callback_query.id }).catch(() => {});
       }
@@ -560,6 +583,7 @@ export class App {
       await this.log(`Membership check failed for ${user}: ${String(e?.message || e).slice(0, 180)}`, 'error');
       return this.send(chat, 'Could not check channel membership right now. Please try again in a moment.', null);
     }
+    update.__membershipOk = membership.ok;
     if (!membership.ok) {
       const rows = membership.missing.map(c => [{ text: ('📢 Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
       const pendingPlay = replayToken || (/^[a-f0-9]{16,64}$/.test(String(update.__playToken || '')) ? update.__playToken : '');
