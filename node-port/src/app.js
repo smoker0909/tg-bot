@@ -54,10 +54,57 @@ export class App {
     const v = (await this.store.snapshot()).verification[user];
     return !!(v && v.expires_at > this.clock() && equal(v.token, raw));
   }
+  requiredMembershipChannels(state) {
+    return (state.membershipChannels || []).filter(c => c && typeof c.id === 'string' && c.id && c.active !== false &&
+      !this.isSetupChannel(c.id, c.username) && String(c.id) !== String(this.config.channelId || ''));
+  }
+  async checkMembership(user) {
+    const required = this.requiredMembershipChannels(await this.store.snapshot());
+    const missing = [];
+    for (const channel of required) {
+      const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
+      const ok = ['creator','administrator','member'].includes(r?.status) || (r?.status === 'restricted' && r.is_member === true);
+      if (!ok) missing.push(channel);
+    }
+    return { required, missing, ok: missing.length === 0 };
+  }
   async member(user) {
-    if (!this.config.channelId) return true;
-    const r = await this.telegram.call('getChatMember', { chat_id: this.config.channelId, user_id: user });
-    return ['creator','administrator','member'].includes(r.status) || (r.status === 'restricted' && r.is_member === true);
+    return (await this.checkMembership(user)).ok;
+  }
+  async resolveMembershipChannel(rawId, rawJoinUrl, rawTitle) {
+    const input = String(rawId || '').trim();
+    if (!/^(?:-[1-9]\d{0,19}|@[A-Za-z0-9_]{5,32})$/.test(input)) throw new Error('Invalid channel ID or @username');
+    let chat;
+    try { chat = await this.telegram.call('getChat', { chat_id: input }); }
+    catch { throw new Error('Bot cannot access this channel. Add the bot as an administrator first.'); }
+    const resolvedId = String(chat?.id ?? '');
+    if (!/^-?[1-9]\d{0,19}$/.test(resolvedId)) throw new Error('Could not resolve channel ID');
+    if (!['channel','supergroup','group'].includes(chat.type)) throw new Error('Add a Telegram channel or group, not a private chat');
+    const username = typeof chat.username === 'string' ? chat.username.trim().replace(/^@/, '') : '';
+    if (this.isSetupChannel(resolvedId, username) || String(resolvedId) === String(this.config.channelId || '')) {
+      throw new Error('The setup channel cannot be used for membership.');
+    }
+    const me = await this.telegram.call('getMe');
+    const botMember = await this.telegram.call('getChatMember', { chat_id: resolvedId, user_id: me.id });
+    const botCanCheck = ['creator','administrator'].includes(botMember?.status) || (chat.type === 'group' && botMember?.status === 'member');
+    if (!botCanCheck) throw new Error('Add the bot to this channel as an administrator so it can verify membership.');
+    const validJoinUrl = value => {
+      try {
+        const u = new URL(value);
+        return u.protocol === 'https:' && ['t.me','telegram.me'].includes(u.hostname.toLowerCase()) && !u.username && !u.password;
+      } catch { return false; }
+    };
+    let joinUrl = String(rawJoinUrl || '').trim();
+    if (joinUrl) {
+      if (!validJoinUrl(joinUrl)) throw new Error('Join link must be an HTTPS t.me or telegram.me link');
+    } else if (username) joinUrl = `https://t.me/${username}`;
+    else if (typeof chat.invite_link === 'string' && validJoinUrl(chat.invite_link)) joinUrl = chat.invite_link;
+    else {
+      try { joinUrl = String(await this.telegram.call('exportChatInviteLink', { chat_id: resolvedId })); } catch { joinUrl = ''; }
+    }
+    if (!validJoinUrl(joinUrl)) throw new Error('Could not create a join link. Enter the channel join link manually.');
+    const title = (String(rawTitle || '').trim() || String(chat.title || '').trim() || username || resolvedId).slice(0, 200);
+    return { id: resolvedId, title, username, join_url: joinUrl, active: true, added_at: new Date(this.clock()).toISOString() };
   }
   async withUser(user, fn) {
     if (this.store.withLock) return this.store.withLock(`user:${user}`, fn);
@@ -418,15 +465,16 @@ export class App {
       } catch { return this.send(chat, 'Verification is currently unavailable. Please try later.', null); }
     }
     if (action === 'check_verification') return this.send(chat, 'Verification is active for up to 24 hours.');
-    let isMember = false;
-    try { isMember = await this.member(user); }
+    let membership;
+    try { membership = await this.checkMembership(user); }
     catch (e) {
       await this.log(`Membership check failed for ${user}: ${String(e?.message || e).slice(0, 180)}`, 'error');
       return this.send(chat, 'Could not check channel membership right now. Please try again in a moment.', null);
     }
-    if (!isMember) {
-      const keyboard = this.config.channelJoinUrl ? { inline_keyboard: [[{ text: 'Join channel', url: this.config.channelJoinUrl }],[{ text: 'Check membership', callback_data: 'check_membership' }]] } : null;
-      return this.send(chat, 'Channel membership is required.', keyboard);
+    if (!membership.ok) {
+      const rows = membership.missing.map(c => [{ text: ('📢 Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
+      rows.push([{ text: '✅ Check membership', callback_data: 'check_membership' }]);
+      return this.send(chat, 'Channel membership is required. Join all required channels below, then tap Check membership.', { inline_keyboard: rows });
     }
     if (action === 'check_membership' || action === 'start_verified') action = 'start';
     const state = await this.store.snapshot();
