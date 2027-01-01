@@ -6,8 +6,76 @@ import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
 import { renderTextThumbnail } from './thumbnails.js';
 import { performSupportMiniAction } from './support-mini-app.js';
+import { FREE_DEMO_VIDEOS, PASS_VIDEO_LIMIT } from './app.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
+const USER_ID = /^\d{1,20}$/;
+function knownUserIds(s) {
+  const ids = new Set();
+  const add = value => { const id = String(value ?? ''); if (USER_ID.test(id)) ids.add(id); };
+  for (const name of ['users','progress','requests','playAccess','verification','premium','supportLinks']) {
+    for (const id of Object.keys(s[name] || {})) add(id);
+  }
+  for (const ticket of s.tickets || []) add(ticket?.verified_telegram_id);
+  return [...ids];
+}
+function adminUserEntries(app, s) {
+  const ticketsByUser = new Map();
+  for (const ticket of s.tickets || []) {
+    const id = String(ticket?.verified_telegram_id || '');
+    if (USER_ID.test(id) && !ticketsByUser.has(id)) ticketsByUser.set(id, ticket);
+  }
+  const entries = knownUserIds(s).map(id => {
+    const profile = s.users?.[id] || {};
+    const verification = s.verification?.[id] || {};
+    const premium = s.premium?.[id] || {};
+    const ticket = ticketsByUser.get(id);
+    const raw = s.playAccess?.[id] || {};
+    const access = app.playAccessState(s, id);
+    const totalVideos = s.videos.length;
+    const progress = Number(s.progress?.[id] || 0);
+    const freeUsed = Math.min(FREE_DEMO_VIDEOS, Number(raw.free_used || 0));
+    const passUsed = Number(raw.pass_used || 0);
+    return {
+      id,
+      name: profile.name || verification.user_name || premium.user_name || ticket?.name || '',
+      username: profile.username || '',
+      status: access.allowed ? access.mode : (access.reason || 'free_exhausted'),
+      free_used: freeUsed,
+      free_limit: FREE_DEMO_VIDEOS,
+      free_remaining: Math.max(0, FREE_DEMO_VIDEOS - freeUsed),
+      pass_used: passUsed,
+      pass_limit: PASS_VIDEO_LIMIT,
+      pass_remaining: access.allowed && access.mode === 'pass' ? access.remaining : Math.max(0, PASS_VIDEO_LIMIT - passUsed),
+      pass_started_at: Number(raw.pass_started_at || 0) || null,
+      pass_expires_at: Number(raw.pass_expires_at || 0) || null,
+      passes: Number(raw.passes || 0),
+      progress,
+      total_videos: totalVideos,
+      percentage: totalVideos ? Math.min(100, Math.round((progress / totalVideos) * 10000) / 100) : 0,
+      requests: Number(s.requests?.[id] || 0),
+      membership_ok: typeof profile.membership_ok === 'boolean' ? profile.membership_ok : null,
+      membership_checked_at: profile.membership_checked_at || null,
+      first_seen: profile.first_seen || (Number.isFinite(verification.created_at) ? new Date(verification.created_at).toISOString() : null) ||
+        (Number.isFinite(premium.created_at) ? new Date(premium.created_at).toISOString() : null) || (typeof ticket?.created_at === 'string' ? ticket.created_at : null),
+      last_seen: profile.last_seen || null,
+      has_progress: Object.hasOwn(s.progress || {}, id)
+    };
+  });
+  entries.sort((a, b) => {
+    const at = Date.parse(a.last_seen || '') || 0, bt = Date.parse(b.last_seen || '') || 0;
+    if (bt !== at) return bt - at;
+    if (b.requests !== a.requests) return b.requests - a.requests;
+    return Number(a.id) - Number(b.id);
+  });
+  const summary = { total: entries.length, free: 0, pass: 0, free_exhausted: 0, pass_complete: 0, pass_expired: 0, members: 0, unknown_membership: 0 };
+  for (const entry of entries) {
+    if (Object.hasOwn(summary, entry.status)) summary[entry.status]++;
+    if (entry.membership_ok === true) summary.members++;
+    else if (entry.membership_ok === null) summary.unknown_membership++;
+  }
+  return { entries, summary };
+}
 class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -284,7 +352,8 @@ export function createServer(app, config) {
           if (resource === 'csrf') return json(res, 200, { csrf: validSession.csrf });
           if (resource === 'stats') {
             const vh = videoHealth(s.videos);
-            return json(res, 200, { ...legacyStats(s), request_users: Object.keys(s.requests).length, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null });
+            const userSummary = adminUserEntries(app, s).summary;
+            return json(res, 200, { ...legacyStats(s), total_users: userSummary.total, request_users: Object.keys(s.requests).length, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null, user_summary: userSummary });
           }
           if (resource === 'video-health') {
             const vh = videoHealth(s.videos);
@@ -358,11 +427,9 @@ export function createServer(app, config) {
           if (resource === 'users') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
             const limit = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
-            const entries = Object.entries(s.progress).map(([id, progress]) => ({
-              id, progress: Number(progress || 0), total_videos: s.videos.length, percentage: s.videos.length ? Math.min(100, Math.round((Number(progress || 0) / s.videos.length) * 10000) / 100) : 0, requests: Number(s.requests[id] || 0)
-            }));
+            const { entries, summary } = adminUserEntries(app, s);
             const start = (page - 1) * limit;
-            return json(res, 200, { users: entries.slice(start, start + limit), total: entries.length, page, limit });
+            return json(res, 200, { users: entries.slice(start, start + limit), total: entries.length, page, limit, summary });
           }
           if (resource === 'tickets') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
