@@ -38,6 +38,12 @@ export async function performSupportMiniAction(app, body) {
   const user = telegramSupportUser(body.initData, app.config.botToken, app.clock());
   if (!user || user.id !== body.telegramUserId) return [401, { error: 'Reopen Support from the Telegram bot.' }];
   const admin = user.id === String(app.config.adminTelegramId);
+  if (!admin) {
+    let membership;
+    try { membership = await app.checkMembership(user.id); }
+    catch { return [503, { error: 'Could not check channel membership right now. Reopen Support in a moment.' }]; }
+    if (!membership.ok) return [403, { error: 'Join all required channels in the bot, then reopen Support.' }];
+  }
   const own = t => String(t.verified_telegram_id || '') === user.id;
   const visible = t => admin || own(t);
   const canReply = t => admin && /^[1-9]\d{0,19}$/.test(String(t.verified_telegram_id || ''));
