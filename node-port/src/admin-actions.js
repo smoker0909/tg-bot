@@ -6,7 +6,7 @@ export function legacyStats(s) {
 }
 
 export const readActions = new Set(['get_stats', 'get_logs', 'get_support_tickets', 'get_videos', 'get_channels', 'get_video_meta']);
-export const writeActions = new Set(['clear_logs', 'update_ticket_status', 'broadcast_message', 'reset_user_progress', 'add_video', 'delete_video', 'add_channel', 'remove_channel', 'post_video']);
+export const writeActions = new Set(['clear_logs', 'update_ticket_status', 'broadcast_message', 'reset_user_progress', 'add_video', 'delete_video', 'add_channel', 'remove_channel', 'post_video', 'refresh_channel_posts']);
 
 export function readAdminAction(s, action) {
   switch (action) {
@@ -93,6 +93,14 @@ export async function performAdminAction(app, action, body) {
     }
     const ok = Object.keys(failed).length === 0;
     return { success: ok, message: ok ? 'Posted to selected channels' : 'Some videos could not be posted', posted, failed };
+  }
+  if (action === 'refresh_channel_posts') {
+    const result = await app.refreshChannelPosts();
+    return {
+      success: result.failed === 0,
+      message: result.failed === 0 ? `Updated ${result.updated} existing post${result.updated === 1 ? '' : 's'}` : `Updated ${result.updated}; ${result.failed} failed`,
+      ...result
+    };
   }
   if (action === 'delete_video') {
     const videoId = typeof body.video_id === 'string' ? body.video_id : '';
