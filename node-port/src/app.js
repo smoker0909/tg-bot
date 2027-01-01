@@ -1,4 +1,5 @@
 import { token, equal } from './services.js';
+import { renderTextThumbnail } from './thumbnails.js';
 
 const DAY = 86400000;
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
@@ -106,7 +107,7 @@ export class App {
       const prev = st.videoMeta[id] || {};
       st.videoMeta[id] = {
         ...prev,
-        thumb: meta.thumb || prev.thumb || '',
+        thumb: prev.thumb || meta.thumb || '',
         file_path: meta.file_path || prev.file_path || '',
         caption: typeof post.caption === 'string' ? post.caption.slice(0, 900) : (prev.caption || ''),
         source_channel: channelId,
@@ -120,11 +121,12 @@ export class App {
     const channels = s.channels || [];
     const controlId = token().slice(0, 10);
     const rows = channels.map((c, i) => [{ text: '📤 ' + (c.title || c.id), callback_data: `pub:${controlId}:${i}` }]);
+    rows.push([{ text: '🖼 Set Thumbnail', callback_data: 'thumb:' + controlId }]);
     rows.push([{ text: '➕ Add Channel', callback_data: 'addch:' + controlId }]);
     try {
       const sent = await this.telegram.call('sendMessage', {
         chat_id: channelId,
-        text: '🎬 Video saved to library.\nSelect channels to post it to (tap each one):',
+        text: '🎬 Video saved to library.\nTap a channel to post it. 🖼 Set Thumbnail to replace thumbnail with an image or text.',
         reply_markup: { inline_keyboard: rows }
       });
       await this.store.transaction(st => {
@@ -209,11 +211,46 @@ export class App {
       await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text }).catch(() => {});
       return;
     }
+    if (kind === 'thumb') {
+      await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Check bot DM' }).catch(() => {});
+      await this.store.transaction(st => { st.pending[user] = { type: 'set_thumb', video_id: control.video_id, at: this.clock() }; });
+      await this.telegram.call('sendMessage', { chat_id: user, text: 'Thumbnail setup for this video:\n• Send an image (attach photo) — used as post thumbnail.\n• Or send text (max 120 chars) — rendered as a thumbnail image.\nSend /cancel to abort.' }).catch(() => {});
+      return;
+    }
     if (kind === 'addch') {
       await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Check bot DM' }).catch(() => {});
       await this.store.transaction(st => { st.pending[user] = { type: 'add_channel', at: this.clock() }; });
       await this.telegram.call('sendMessage', { chat_id: user, text: 'Send the new channel ID or @username now (optional label: <id> | Title). Bot must be admin there with Post Messages permission.' }).catch(() => {});
     }
+  }
+  async completeSetThumbPhoto(user, videoId, photoList) {
+    const fileId = photoList[photoList.length - 1]?.file_id;
+    if (!fileId) return this.send(user, 'No photo found. Send an image or text.', null);
+    const ok = await this.store.transaction(st => {
+      delete st.pending[user];
+      if (!st.videos.includes(videoId)) return false;
+      st.videoMeta[videoId] = { ...(st.videoMeta[videoId] || {}), thumb: String(fileId).slice(0, 1024) };
+      return true;
+    });
+    return this.send(user, ok ? 'Thumbnail updated from photo. Post the video to a channel to use it.' : 'Video no longer exists.', null);
+  }
+  async completeSetThumbText(user, videoId, rawText) {
+    const text = String(rawText).trim().slice(0, 120);
+    if (!text) return this.send(user, 'Send text for the thumbnail (1-120 chars), an image, or /cancel.', null);
+    let url = '';
+    try {
+      const png = renderTextThumbnail(text);
+      const id = token().slice(0, 32);
+      await this.store.putBlob(id, 'image/png', png);
+      url = String(this.config.baseUrl || '').replace(/\/+$/, '') + '/thumb/' + id;
+    } catch { return this.send(user, 'Could not create thumbnail image. Try an image instead.', null); }
+    const ok = await this.store.transaction(st => {
+      delete st.pending[user];
+      if (!st.videos.includes(videoId)) return false;
+      st.videoMeta[videoId] = { ...(st.videoMeta[videoId] || {}), thumb: url };
+      return true;
+    });
+    return this.send(user, ok ? 'Text thumbnail created. Post the video to a channel to use it.' : 'Video no longer exists.', null);
   }
   async completeAddChannel(user, raw) {
     const parts = String(raw).split('|');
@@ -273,14 +310,23 @@ export class App {
     const message = update.message;
     // Admin control callbacks from setup-channel control messages (bypass user gates)
     const cb = update.callback_query;
-    if (cb && typeof cb.data === 'string' && /^(pub|addch):/.test(cb.data)) {
+    if (cb && typeof cb.data === 'string' && /^(pub|addch|thumb):/.test(cb.data)) {
       return this.handleControlCallback(cb, user);
     }
-    // Admin pending input in private chat (e.g. adding a channel)
+    // Admin pending input in private chat (adding a channel, setting a thumbnail)
     const pre = await this.store.snapshot();
-    if (message && String(chat) === user && typeof message.text === 'string' && !message.text.startsWith('/')) {
+    if (message && String(chat) === user) {
       const pending = pre.pending?.[user];
-      if (pending?.type === 'add_channel') return this.completeAddChannel(user, message.text);
+      const isCommand = typeof message.text === 'string' && message.text.startsWith('/');
+      if (pending?.type === 'add_channel' && typeof message.text === 'string' && !isCommand) return this.completeAddChannel(user, message.text);
+      if (pending?.type === 'set_thumb') {
+        if (isCommand && /^\/cancel\b/i.test(message.text.trim())) {
+          await this.store.transaction(st => { delete st.pending[user]; });
+          return this.send(user, 'Thumbnail setup cancelled.', null);
+        }
+        if (Array.isArray(message.photo) && message.photo.length) return this.completeSetThumbPhoto(user, pending.video_id, message.photo);
+        if (typeof message.text === 'string' && !isCommand) return this.completeSetThumbText(user, pending.video_id, message.text);
+      }
     }
     let action = cb?.data || (message?.text || '').trim().split(/\s+/)[0].replace(/@[\w]+$/, '').replace(/^\//, '').toLowerCase();
     if (action === 'addchannel' && String(chat) === user) {
