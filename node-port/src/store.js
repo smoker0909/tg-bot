@@ -2,12 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 export const initialState = () => ({
-  videos: [], progress: {}, requests: {}, verification: {}, premium: {},
+  videos: [], progress: {}, requests: {}, verification: {}, premium: {}, playAccess: {},
   tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {},
   channels: [], videoMeta: {}, videoLinks: {}, activeVideo: '', activeMessages: {}, playLinks: {},
   channelPosts: {}, controlPosts: {}, pending: {}, membershipChannels: []
 });
-const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks','channelPosts','controlPosts','pending'];
+const records = ['progress','requests','verification','premium','playAccess','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks','channelPosts','controlPosts','pending'];
 const arrays = ['videos','tickets','broadcasts','queue','logs','channels','membershipChannels'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -33,6 +33,10 @@ export function validateState(state) {
   for (const name of ['progress','requests','dailyVideos']) {
     if (state[name] && Object.values(state[name]).some(v => !count(v))) throw new Error(`Invalid state field: ${name}`);
   }
+  if (state.playAccess && Object.values(state.playAccess).some(v => !isRecord(v) ||
+    (v.free_used != null && !count(v.free_used)) || (v.pass_used != null && !count(v.pass_used)) ||
+    (v.pass_started_at != null && !Number.isFinite(v.pass_started_at)) || (v.pass_expires_at != null && !Number.isFinite(v.pass_expires_at)) ||
+    (v.passes != null && !count(v.passes)))) throw new Error('Invalid state field: playAccess');
   if (state.queue && state.queue.some(q => !isRecord(q) || typeof q.id !== 'string' || !q.id || !identifier(q.chat_id) || !identifier(q.message_id) || !Number.isFinite(q.delete_time) || !count(q.attempts))) throw new Error('Invalid state field: queue');
   for (const name of ['verification','premium','supportLinks']) {
     if (state[name] && Object.values(state[name]).some(v => !isRecord(v) || !Number.isFinite(v.expires_at))) throw new Error(`Invalid state field: ${name}`);
