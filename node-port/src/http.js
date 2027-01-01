@@ -298,16 +298,22 @@ export function createServer(app, config) {
             return json(res, 200, { open, total: s.tickets.length });
           }
           if (resource === 'videos') {
-            const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
-            const limit = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limit') || '25')));
+            const limit = Math.min(50, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 25));
+            const requestedPage = Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1);
+            const setupOnly = url.searchParams.get('source') === 'setup';
+            const channelId = url.searchParams.get('channel_id');
+            const library = setupOnly ? app.setupVideoIds(s) : s.videos;
+            const postedIds = channelId ? new Set(
+              (Object.hasOwn(s.channelPosts, channelId) ? s.channelPosts[channelId] : []).map(post => post.video_id)
+            ) : null;
+            const matching = postedIds ? library.filter(id => postedIds.has(id)) : library;
+            const page = setupOnly ? Math.min(requestedPage, Math.max(1, Math.ceil(matching.length / limit))) : requestedPage;
             const start = (page - 1) * limit;
-            const videos = s.videos.slice(start, start + limit);
-            const vh = videoHealth(s.videos);
-            const postsByVideo = {};
+            const videos = matching.slice(start, start + limit);
+            const postsByVideo = new Map(videos.map(id => [id, []]));
             for (const [channelId, list] of Object.entries(s.channelPosts || {})) {
               for (const p of list || []) {
-                if (!postsByVideo[p.video_id]) postsByVideo[p.video_id] = [];
-                postsByVideo[p.video_id].push({ channel_id: channelId, message_id: p.message_id, link: p.link, posted_at: p.posted_at });
+                postsByVideo.get(p.video_id)?.push({ channel_id: channelId, message_id: p.message_id, link: p.link, posted_at: p.posted_at });
               }
             }
             const items = videos.map(file_id => ({
@@ -315,9 +321,16 @@ export function createServer(app, config) {
               thumb: s.videoMeta?.[file_id]?.thumb || '',
               caption: s.videoMeta?.[file_id]?.caption || '',
               added_at: s.videoMeta?.[file_id]?.added_at || null,
-              posts: postsByVideo[file_id] || []
+              posts: postsByVideo.get(file_id)
             }));
-            return json(res, 200, { videos, items, total: s.videos.length, page, limit, health: vh, last_check: s.videoCheck || null });
+            const checked = s.videoCheck;
+            let lastCheck = checked || null;
+            if (setupOnly && checked) {
+              const allowed = new Set(matching);
+              const results = (checked.results || []).filter(result => allowed.has(result.file_id));
+              lastCheck = results.length ? { ...checked, results } : null;
+            }
+            return json(res, 200, { videos, items, total: matching.length, page, limit, health: videoHealth(matching), last_check: lastCheck });
           }
           if (resource === 'users') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
