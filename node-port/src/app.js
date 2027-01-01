@@ -272,6 +272,62 @@ export class App {
     }
     return result;
   }
+  async updateVideoThumbnail(videoId, thumb) {
+    const value = typeof thumb === 'string' ? thumb.trim().slice(0, 1024) : '';
+    if (!value) return null;
+    const updated = await this.store.transaction(st => {
+      if (!st.videos.includes(videoId)) return false;
+      st.videoMeta[videoId] = { ...(st.videoMeta[videoId] || {}), thumb: value };
+      return true;
+    });
+    if (!updated) return null;
+    return this.syncVideoThumbnailPosts(videoId);
+  }
+  async syncVideoThumbnailPosts(videoId) {
+    const s = await this.store.snapshot();
+    const meta = s.videoMeta?.[videoId] || {};
+    const result = { updated: 0, reposted: 0, unchanged: 0, failed: 0, errors: [] };
+    if (!meta.thumb) return result;
+    const caption = videoCaption(meta);
+    for (const [channelId, posts] of Object.entries(s.channelPosts || {})) {
+      for (const post of posts || []) {
+        if (!post || post.video_id !== videoId || !post.token || !post.message_id) continue;
+        const botUrl = `https://t.me/${this.config.botUsername}?start=play_${post.token}`;
+        const reply_markup = videoButton(botUrl);
+        try {
+          await this.telegram.call('editMessageMedia', {
+            chat_id: channelId,
+            message_id: post.message_id,
+            media: { type: 'photo', media: meta.thumb, caption },
+            reply_markup
+          });
+          result.updated++;
+        } catch (editError) {
+          const editMessage = String(editError?.message || editError);
+          if (/message is not modified/i.test(editMessage)) { result.unchanged++; continue; }
+          if (!/no media in the message/i.test(editMessage)) {
+            result.failed++;
+            result.errors.push({ channel_id: channelId, message_id: post.message_id, error: editMessage.slice(0, 180) });
+            continue;
+          }
+          // Telegram cannot turn a text-only post into a photo in place, so repost it with the same link token and remove the old message.
+          try {
+            const sent = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, reply_markup });
+            await this.store.transaction(st => {
+              const target = (st.channelPosts?.[channelId] || []).find(p => p.id === post.id);
+              if (target) { target.message_id = sent.message_id; target.updated_at = new Date(this.clock()).toISOString(); }
+            });
+            await this.telegram.call('deleteMessage', { chat_id: channelId, message_id: post.message_id }).catch(() => {});
+            result.reposted++;
+          } catch (repostError) {
+            result.failed++;
+            result.errors.push({ channel_id: channelId, message_id: post.message_id, error: String(repostError?.message || repostError).slice(0, 180) });
+          }
+        }
+      }
+    }
+    return result;
+  }
   async deleteVideo(videoId) {
     const posts = [];
     await this.store.transaction(st => {
@@ -336,13 +392,11 @@ export class App {
   async completeSetThumbPhoto(user, videoId, photoList) {
     const fileId = photoList[photoList.length - 1]?.file_id;
     if (!fileId) return this.send(user, 'No photo found. Send an image or text.', null);
-    const ok = await this.store.transaction(st => {
-      delete st.pending[user];
-      if (!st.videos.includes(videoId)) return false;
-      st.videoMeta[videoId] = { ...(st.videoMeta[videoId] || {}), thumb: String(fileId).slice(0, 1024) };
-      return true;
-    });
-    return this.send(user, ok ? 'Thumbnail updated from photo. Post the video to a channel to use it.' : 'Video no longer exists.', null);
+    await this.store.transaction(st => { delete st.pending[user]; });
+    const posts = await this.updateVideoThumbnail(videoId, String(fileId));
+    if (!posts) return this.send(user, 'Video no longer exists.', null);
+    const changed = posts.updated + posts.reposted;
+    return this.send(user, changed ? `Thumbnail updated from photo. ${changed} channel post(s) updated.` : 'Thumbnail updated from photo. It will be used the next time this video is posted.', null);
   }
   async completeSetThumbText(user, videoId, rawText) {
     const text = String(rawText).trim().slice(0, 120);
@@ -354,13 +408,11 @@ export class App {
       await this.store.putBlob(id, 'image/png', png);
       url = String(this.config.baseUrl || '').replace(/\/+$/, '') + '/thumb/' + id;
     } catch { return this.send(user, 'Could not create thumbnail image. Try an image instead.', null); }
-    const ok = await this.store.transaction(st => {
-      delete st.pending[user];
-      if (!st.videos.includes(videoId)) return false;
-      st.videoMeta[videoId] = { ...(st.videoMeta[videoId] || {}), thumb: url };
-      return true;
-    });
-    return this.send(user, ok ? 'Text thumbnail created. Post the video to a channel to use it.' : 'Video no longer exists.', null);
+    await this.store.transaction(st => { delete st.pending[user]; });
+    const posts = await this.updateVideoThumbnail(videoId, url);
+    if (!posts) return this.send(user, 'Video no longer exists.', null);
+    const changed = posts.updated + posts.reposted;
+    return this.send(user, changed ? `Text thumbnail created. ${changed} channel post(s) updated.` : 'Text thumbnail created. It will be used the next time this video is posted.', null);
   }
   async completeAddChannel(user, raw) {
     const parts = String(raw).split('|');
