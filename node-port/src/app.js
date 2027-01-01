@@ -102,13 +102,15 @@ export class App {
     const state = await this.store.snapshot();
     const required = this.requiredMembershipChannels(state);
     const requests = state.membershipRequests?.[user] || {};
-    const joined = [], missing = [];
+    const joined = [], requestedChannels = [], missing = [];
     for (const channel of required) {
       const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
       const requested = Object.hasOwn(requests, String(channel.id));
-      (activeMember(r) || requested ? joined : missing).push(channel);
+      if (activeMember(r)) joined.push(channel);
+      else if (requested) requestedChannels.push(channel);
+      else missing.push(channel);
     }
-    return { required, joined, missing, ok: missing.length === 0 };
+    return { required, joined, requested: requestedChannels, missing, ok: missing.length === 0 };
   }
   async member(user) {
     return (await this.checkMembership(user)).ok;
@@ -280,15 +282,36 @@ export class App {
   }
   membershipMessage(membership) {
     const total = membership.required.length;
-    if (!membership.joined.length) {
+    const joinedCount = membership.joined.length;
+    const requestedCount = membership.requested?.length || 0;
+    if (!joinedCount && !requestedCount) {
       return `Channel membership is required.\n\nJoin all ${total} required channel${total === 1 ? '' : 's'} below, then tap Check membership.`;
     }
-    const joined = membership.joined.map(c => `- ${String(c.title || c.id).slice(0, 80)}`).join('\n');
-    return `Channel membership is required.\n\nYou joined ${membership.joined.length} of ${total} required channels:\n${joined}\n\nJoin the remaining ${membership.missing.length} channel${membership.missing.length === 1 ? '' : 's'} below, then tap Check membership.`;
+    const lines = [];
+    if (joinedCount) {
+      const joined = membership.joined.map(c => `- ✅ ${String(c.title || c.id).slice(0, 80)}`).join('\n');
+      lines.push(`You joined ${joinedCount} of ${total} required channel${total === 1 ? '' : 's'}:\n${joined}`);
+    }
+    if (requestedCount) {
+      const requested = membership.requested.map(c => `- ⏳ ${String(c.title || c.id).slice(0, 80)} (request sent)`).join('\n');
+      lines.push(`\nAwaiting approval for ${requestedCount} channel${requestedCount === 1 ? '' : 's'}:\n${requested}`);
+    }
+    const missingCount = membership.missing.length;
+    if (missingCount) {
+      lines.push(`\nJoin the remaining ${missingCount} channel${missingCount === 1 ? '' : 's'} below, then tap Check membership.`);
+    } else if (requestedCount) {
+      lines.push('\nAll channels joined or requested. Tap Check membership when approved.');
+    }
+    return `Channel membership is required.\n\n${lines.join('\n')}`;
   }
   membershipRows(membership, pendingPlay = '') {
     const rows = membership.missing.map(c => [{ text: ('Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
-    rows.push([{ text: 'Check membership', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]);
+    if (membership.requested?.length) {
+      for (const c of membership.requested) {
+        rows.push([{ text: `⏳ ${String(c.title || 'channel').slice(0, 55)} (requested)`, callback_data: 'noop' }]);
+      }
+    }
+    rows.push([{ text: '✅ Check membership', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]);
     return rows;
   }
   async rememberMembershipPending(user, action, playToken = '') {
