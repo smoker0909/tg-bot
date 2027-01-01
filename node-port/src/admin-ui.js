@@ -154,7 +154,7 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
     <div class="modal-header"><h3 class="modal-title" id="postVideoTitle">Post Video to Channels</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
     <div class="modal-body">
       <div class="form-group"><label>Video</label><code id="postVideoFileId" style="display:block;padding:.5rem;word-break:break-all;font-size:.75rem"></code></div>
-      <div class="form-group" id="postVideoTargets"><label>Select channels</label><div id="postVideoChannels"></div><p class="card-subtitle">Each selected channel gets its own post with a play link.</p></div>
+      <div class="form-group" id="postVideoTargets"><label>Select channels</label><div id="postVideoChannels"></div><p class="card-subtitle">Each selected channel gets its own post with a Get Video button.</p></div>
       <div class="form-group">
         <div style="display:flex;flex-direction:column;gap:.5rem">
           <label for="postVideoThumbFile">Upload a thumbnail image</label>
