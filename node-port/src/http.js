@@ -85,14 +85,14 @@ export function createServer(app, config) {
         const user = url.searchParams.get('user'), raw = url.searchParams.get('token');
         const ok = await app.canVerify(user, raw);
         return html(res, ok ? 200 : 403, 'Verification', ok
-          ? renderPublicPage({ title: 'Verification', body: `<div class="card-head"><h1>Confirm verification</h1><p class="sub">Confirm to activate access. This link is a bearer credential; do not share it.</p></div><div class="card-body"><form method="post" action="/verification"><input type="hidden" name="user" value="${esc(user)}"><input type="hidden" name="token" value="${esc(raw)}"><button>Confirm verification</button></form></div>` })
+          ? renderPublicPage({ title: 'Verification', body: `<div class="card-head"><h1>Confirm GP Links verification</h1><p class="sub">Confirm to unlock 20 videos in the bot for 3 hours. This link is single-use and a bearer credential; do not share it.</p></div><div class="card-body"><form method="post" action="/verification"><input type="hidden" name="user" value="${esc(user)}"><input type="hidden" name="token" value="${esc(raw)}"><button>Confirm verification</button></form></div>` })
           : renderMessagePage({ title: 'Verification', heading: 'Invalid or expired link', message: 'Request a new link in the bot.', ok: false, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
       }
       if (url.pathname === '/verification' && req.method === 'POST') {
         const b = await readBody(req);
         const ok = await app.verify(b.user, b.token);
         return html(res, ok ? 200 : 403, 'Verification', ok
-          ? renderMessagePage({ title: 'Verification', heading: 'Verification complete', message: 'Your access expires 24 hours after the link was created.', ok: true, linkUrl: `https://t.me/${esc(config.botUsername)}` })
+          ? renderMessagePage({ title: 'Verification', heading: 'Verification complete', message: '20 videos are unlocked for 3 hours. Return to the bot and tap Check verification to continue.', ok: true, linkUrl: `https://t.me/${esc(config.botUsername)}` })
           : renderMessagePage({ title: 'Verification', heading: 'Invalid or expired link', message: 'Request a new link in the bot.', ok: false, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
       }
       if (url.pathname === '/premium' && req.method === 'GET') {
