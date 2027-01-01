@@ -402,6 +402,79 @@ test('failed video delivery does not consume a free demo video', async t => {
   assert.match(f.calls.filter(c => c.method === 'sendMessage').at(-1).args.text, /3 free demo videos are complete/i);
 });
 
+test('admin users API shows tracked user identity, membership, quota status and delivery stats', async t => {
+  const f = await fixture(t);
+  const tokens = Array.from({ length: 4 }, (_, i) => (i + 1).toString(16).padStart(32, '0'));
+  await f.store.transaction(s => {
+    s.videos = tokens.map((_, i) => `video-${i}`);
+    tokens.forEach((token, i) => { s.playLinks[token] = { video_id: `video-${i}`, channel_id: '-1001', expires_at: 1800000000000 }; });
+    s.progress['2'] = 1; s.requests['2'] = 2;
+    s.verification['2'] = { user_name: 'Legacy User', expires_at: 1 };
+  });
+  let updateId = 0;
+  const play = async i => {
+    f.advance(3000);
+    await f.app.handleUpdate({
+      update_id: ++updateId,
+      message: { chat: { id: 1 }, from: { id: 1, first_name: 'Alice', last_name: 'Example', username: 'alice_u' }, text: `/start play_${tokens[i]}` }
+    });
+  };
+  for (let i = 0; i < 3; i++) await play(i);
+  await play(3);
+  let profile = (await f.store.snapshot()).users['1'];
+  assert.equal(profile.name, 'Alice Example');
+  assert.equal(profile.username, 'alice_u');
+  assert.equal(profile.membership_ok, true);
+  assert.ok(profile.last_seen);
+
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/admin/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: f.config.adminUsername, password: f.config.adminPassword }) });
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  const getAdmin = async path => {
+    const [resource, query] = path.split('?');
+    const res = await fetch(base + '/admin/api?resource=' + resource + (query ? '&' + query : ''), { headers: { cookie } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  let data = await getAdmin('users?page=1&limit=25');
+  assert.equal(data.total, 2);
+  assert.deepEqual(data.summary, { total: 2, free: 1, pass: 0, free_exhausted: 1, pass_complete: 0, pass_expired: 0, members: 1, unknown_membership: 1 });
+  assert.equal(data.users.find(u => u.id === '2').status, 'free');
+  let user = data.users.find(u => u.id === '1');
+  assert.equal(user.name, 'Alice Example');
+  assert.equal(user.username, 'alice_u');
+  assert.equal(user.status, 'free_exhausted');
+  assert.equal(user.free_used, 3);
+  assert.equal(user.free_limit, 3);
+  assert.equal(user.free_remaining, 0);
+  assert.equal(user.requests, 3);
+  assert.equal(user.membership_ok, true);
+  assert.ok(user.membership_checked_at);
+  assert.equal(user.has_progress, false);
+  const legacy = data.users.find(u => u.id === '2');
+  assert.equal(legacy.name, 'Legacy User');
+  assert.equal(legacy.requests, 2);
+  assert.equal(legacy.progress, 1);
+  assert.equal(legacy.has_progress, true);
+  assert.equal(legacy.membership_ok, null);
+  assert.equal((await getAdmin('stats')).total_users, 2);
+
+  const verification = (await f.store.snapshot()).verification['1'];
+  assert.equal(await f.app.verify('1', verification.token), true);
+  data = await getAdmin('users?page=1&limit=25');
+  user = data.users.find(u => u.id === '1');
+  assert.equal(user.status, 'pass');
+  assert.equal(user.pass_used, 0);
+  assert.equal(user.pass_limit, 20);
+  assert.equal(user.pass_remaining, 20);
+  assert.equal(user.pass_expires_at, f.app.clock() + 3 * 60 * 60 * 1000);
+  assert.equal(data.summary.pass, 1);
+  assert.equal(data.summary.free_exhausted, 0);
+});
+
 function miniInitData(botToken, userId, authDate) {
   const params = { auth_date: String(authDate), user: JSON.stringify({ id: userId, first_name: 'Tester' }) };
   const payload = Object.keys(params).sort().map(key => `${key}=${params[key]}`).join('\n');
