@@ -5,7 +5,10 @@ const DAY = 86400000;
 export const FREE_DEMO_VIDEOS = 3;
 export const PASS_VIDEO_LIMIT = 20;
 export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
+export const USER_DELETE_GRACE_MS = 24 * 60 * 60 * 1000;
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
+const activeMember = member => ['creator','administrator','member'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member === true);
+const leftMember = member => ['left','kicked'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member !== true);
 const VIDEO_BUTTON_TEXT = '🎬 Get Video';
 const videoCaption = meta => (typeof meta?.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : 'Tap the button below to watch this video.').slice(0, 800);
 const videoButton = url => ({ inline_keyboard: [[{ text: VIDEO_BUTTON_TEXT, url }]] });
@@ -99,8 +102,7 @@ export class App {
     const missing = [];
     for (const channel of required) {
       const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
-      const ok = ['creator','administrator','member'].includes(r?.status) || (r?.status === 'restricted' && r.is_member === true);
-      if (!ok) missing.push(channel);
+      if (!activeMember(r)) missing.push(channel);
     }
     return { required, missing, ok: missing.length === 0 };
   }
@@ -182,39 +184,90 @@ export class App {
     }
     s.users[user] = next;
   }
-  async deleteUserData(user, reason = 'left') {
-    if (!/^\d{1,20}$/.test(user)) return false;
+  hasUserData(s, user) {
+    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending']) {
+      if (s[group] && Object.hasOwn(s[group], user)) return true;
+    }
+    if (s.rates && Object.hasOwn(s.rates, `play_${user}`)) return true;
+    if ((s.queue || []).some(item => String(item?.chat_id ?? '') === user)) return true;
+    if ((s.tickets || []).some(ticket => String(ticket?.verified_telegram_id ?? '') === user || String(ticket?.telegram_id ?? '') === user)) return true;
+    if ((s.broadcasts || []).some(b => (b.recipients || []).some(r => String(r?.user ?? '') === user))) return true;
+    return false;
+  }
+  removeUserData(s, user, reason = 'left') {
+    let changed = false;
+    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending']) {
+      if (s[group] && Object.hasOwn(s[group], user)) { delete s[group][user]; changed = true; }
+    }
+    const rateKey = `play_${user}`;
+    if (s.rates && Object.hasOwn(s.rates, rateKey)) { delete s.rates[rateKey]; changed = true; }
+    if (Array.isArray(s.queue)) {
+      const before = s.queue.length;
+      s.queue = s.queue.filter(item => String(item?.chat_id ?? '') !== user);
+      if (s.queue.length !== before) changed = true;
+    }
+    if (Array.isArray(s.tickets)) {
+      const before = s.tickets.length;
+      s.tickets = s.tickets.filter(ticket => String(ticket?.verified_telegram_id ?? '') !== user && String(ticket?.telegram_id ?? '') !== user);
+      if (s.tickets.length !== before) changed = true;
+    }
+    if (Array.isArray(s.broadcasts)) {
+      for (const broadcast of s.broadcasts) {
+        if (!Array.isArray(broadcast.recipients)) continue;
+        const before = broadcast.recipients.length;
+        broadcast.recipients = broadcast.recipients.filter(recipient => String(recipient?.user ?? '') !== user);
+        if (broadcast.recipients.length !== before) changed = true;
+      }
+    }
+    if (changed) {
+      s.logs.push({ timestamp: new Date(this.clock()).toISOString(), type: 'info', message: `Deleted user data for ${user} (${reason}).` });
+      s.logs = s.logs.slice(-1000);
+    }
+    return changed;
+  }
+  async scheduleUserDeletion(user, reasonKey) {
+    if (!/^\d{1,20}$/.test(user) || !reasonKey) return false;
     return this.store.transaction(s => {
-      let changed = false;
-      for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending']) {
-        if (s[group] && Object.hasOwn(s[group], user)) { delete s[group][user]; changed = true; }
-      }
-      const rateKey = `play_${user}`;
-      if (s.rates && Object.hasOwn(s.rates, rateKey)) { delete s.rates[rateKey]; changed = true; }
-      if (Array.isArray(s.queue)) {
-        const before = s.queue.length;
-        s.queue = s.queue.filter(item => String(item?.chat_id ?? '') !== user);
-        if (s.queue.length !== before) changed = true;
-      }
-      if (Array.isArray(s.tickets)) {
-        const before = s.tickets.length;
-        s.tickets = s.tickets.filter(ticket => String(ticket?.verified_telegram_id ?? '') !== user && String(ticket?.telegram_id ?? '') !== user);
-        if (s.tickets.length !== before) changed = true;
-      }
-      if (Array.isArray(s.broadcasts)) {
-        for (const broadcast of s.broadcasts) {
-          if (!Array.isArray(broadcast.recipients)) continue;
-          const before = broadcast.recipients.length;
-          broadcast.recipients = broadcast.recipients.filter(recipient => String(recipient?.user ?? '') !== user);
-          if (broadcast.recipients.length !== before) changed = true;
-        }
-      }
-      if (changed) {
-        s.logs.push({ timestamp: new Date(this.clock()).toISOString(), type: 'info', message: `Deleted user data for ${user} (${reason}).` });
-        s.logs = s.logs.slice(-1000);
-      }
-      return changed;
+      if (!this.hasUserData(s, user)) return false;
+      if (!s.deletions) s.deletions = {};
+      const entry = s.deletions[user] || {};
+      if (!Object.hasOwn(entry, reasonKey)) entry[reasonKey] = this.clock();
+      s.deletions[user] = entry;
+      return true;
     });
+  }
+  expireUserDeletionIfDue(s, user, now = this.clock()) {
+    const entry = s.deletions?.[user];
+    if (!entry) return false;
+    const times = Object.values(entry).filter(Number.isFinite);
+    if (!times.length) { delete s.deletions[user]; return false; }
+    if (Math.max(...times) + USER_DELETE_GRACE_MS > now) return false;
+    this.removeUserData(s, user, `left over 24 hours ago: ${Object.keys(entry).join(', ')}`);
+    delete s.deletions[user];
+    return true;
+  }
+  purgeDueDeletions(s, now = this.clock()) {
+    if (!s.deletions) return 0;
+    let deleted = 0;
+    for (const user of Object.keys(s.deletions)) {
+      if (this.expireUserDeletionIfDue(s, user, now)) deleted++;
+    }
+    return deleted;
+  }
+  releaseUserDeletionReason(s, user, reasonKey) {
+    if (!s.deletions?.[user]) return;
+    if (this.expireUserDeletionIfDue(s, user)) return;
+    const entry = s.deletions[user];
+    delete entry[reasonKey];
+    if (!Object.keys(entry).length) delete s.deletions[user];
+  }
+  resolveUserDeletion(s, user, membershipOk) {
+    if (!s.deletions?.[user]) return;
+    if (this.expireUserDeletionIfDue(s, user)) return;
+    const entry = s.deletions[user];
+    delete entry.bot;
+    if (membershipOk === true) { delete s.deletions[user]; return; }
+    if (!Object.keys(entry).length) delete s.deletions[user];
   }
   mediaChannelIds(s) {
     const ids = new Set();
@@ -545,21 +598,38 @@ export class App {
     const chat = member?.chat;
     const user = String(chat?.id ?? '');
     if (chat?.type !== 'private' || !/^\d{1,20}$/.test(user)) return false;
-    if (!['left','kicked'].includes(member?.new_chat_member?.status)) return false;
-    return this.withUser(user, () => this.deleteUserData(user, 'left the bot'));
+    const status = member?.new_chat_member;
+    if (leftMember(status)) {
+      return this.withUser(user, () => this.scheduleUserDeletion(user, 'bot'));
+    }
+    if (!activeMember(status)) return false;
+    return this.withUser(user, () => this.store.transaction(s => {
+      this.releaseUserDeletionReason(s, user, 'bot');
+      return true;
+    }));
   }
   async handleChatMember(member) {
     const chatId = String(member?.chat?.id ?? '');
     const target = member?.new_chat_member;
     const user = String(target?.user?.id ?? '');
     if (!/^-?[1-9]\d{0,19}$/.test(chatId) || !/^\d{1,20}$/.test(user)) return false;
-    if (target?.user?.is_bot || !['left','kicked'].includes(target?.status)) return false;
+    if (target?.user?.is_bot) return false;
+    const leaving = leftMember(target);
+    const joined = activeMember(target);
+    if (!leaving && !joined) return false;
     const state = await this.store.snapshot();
     if (!this.requiredMembershipChannels(state).some(channel => String(channel.id) === chatId)) return false;
-    return this.withUser(user, () => this.deleteUserData(user, 'left a required channel'));
+    const reasonKey = `channel:${chatId}`;
+    return this.withUser(user, async () => {
+      if (leaving) return this.scheduleUserDeletion(user, reasonKey);
+      return this.store.transaction(s => {
+        this.releaseUserDeletionReason(s, user, reasonKey);
+        return true;
+      });
+    });
   }
   async handleUpdate(update) {
-    // Remove stored user data when a user blocks the bot or leaves a required channel.
+    // Schedule stored user data deletion 24 hours after a user blocks the bot or leaves a required channel.
     if (update.my_chat_member) return this.handleMyChatMember(update.my_chat_member);
     if (update.chat_member) return this.handleChatMember(update.chat_member);
     // Handle channel posts: video ingestion from main or media channels
@@ -587,6 +657,7 @@ export class App {
         await this.dispatch(update, user, chat, name);
         await this.store.transaction(s => {
           if (key) this.rememberUpdate(s, key);
+          this.resolveUserDeletion(s, user, update.__membershipOk);
           this.rememberUser(s, user, from, update.__membershipOk);
         });
       } finally {
