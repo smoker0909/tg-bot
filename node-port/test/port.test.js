@@ -298,28 +298,31 @@ test('chat join request for required channel marks user as requested and allows 
   let s = await f.store.snapshot();
   assert.equal(s.membershipRequests['1']['-100701'], f.app.clock());
 
-  // Membership check now counts the requested channel as joined
+  // Membership check shows requested channel separately from joined
   let membership = await f.app.checkMembership('1');
-  assert.equal(membership.joined.length, 1);
-  assert.equal(membership.joined[0].id, '-100701');
+  assert.equal(membership.joined.length, 0);
+  assert.equal(membership.requested.length, 1);
+  assert.equal(membership.requested[0].id, '-100701');
   assert.equal(membership.missing.length, 1);
   assert.equal(membership.missing[0].id, '-100702');
+  assert.equal(membership.ok, false);
 
-  // User tries to use bot - still blocked for Channel Two
+  // User tries to use bot - blocked, shows requested + missing
   await f.app.handleUpdate(message('/start', 1, ++updateId));
   let last = lastMessage();
-  assert.match(last.args.text, /You joined 1 of 2 required channels/i);
+  assert.match(last.args.text, /Awaiting approval for 1 channel/i);
   assert.match(last.args.text, /Channel One/);
-  assert.doesNotMatch(last.args.text, /Channel Two/);
+  assert.match(last.args.text, /Join the remaining 1 channel/i);
 
   // Request to join Channel Two
   await f.app.handleUpdate(joinRequest(-100702));
   s = await f.store.snapshot();
   assert.equal(s.membershipRequests['1']['-100702'], f.app.clock());
 
-  // Now membership passes
+  // Now membership passes (all requested)
   membership = await f.app.checkMembership('1');
-  assert.equal(membership.joined.length, 2);
+  assert.equal(membership.joined.length, 0);
+  assert.equal(membership.requested.length, 2);
   assert.equal(membership.missing.length, 0);
   assert.equal(membership.ok, true);
 
