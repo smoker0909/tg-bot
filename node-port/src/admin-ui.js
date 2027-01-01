@@ -148,26 +148,6 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
   <header class="header" role="banner"><div class="header-left"><button class="menu-toggle" id="menuToggle" aria-label="Toggle menu" onclick="toggleSidebar()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg></button><h1 class="page-title" id="pageTitle">Dashboard</h1><nav class="breadcrumbs" id="breadcrumbs" aria-label="Breadcrumb"></nav></div><div class="header-right"><div class="btn-group" id="headerActions"></div></div></header>
   <main class="content" id="content"><div id="toastContainer" class="toast-container" aria-live="polite"></div><div id="app"><div class="loading"><div class="spinner"></div><span>Loading dashboard…</span></div></div></main>
 </div>
-<div class="modal-overlay" id="addVideoModal" style="display:none">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="addVideoTitle">
-    <div class="modal-header"><h3 class="modal-title" id="addVideoTitle">Add &amp; Post Videos</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
-    <div class="modal-body">
-      <div class="form-group"><label for="newVideoFiles">Video files</label><input type="file" id="newVideoFiles" accept=".mp4,video/mp4" multiple><p class="card-subtitle">Select one or more MP4 videos, up to 50 MB each. Uploads are saved in the setup channel.</p></div>
-      <div id="newVideoCaptions"></div>
-      <p id="videoUploadProgress" class="card-subtitle" role="status"></p>
-      <div class="form-group"><label>Thumbnail (optional)</label>
-        <div style="display:flex;flex-direction:column;gap:.5rem">
-          <input type="file" id="addVideoThumbFile" accept="image/png,image/jpeg,image/webp">
-          <input type="text" id="addVideoThumbText" placeholder="Or write text to render as a thumbnail image (max 120 chars)" maxlength="120" autocomplete="off">
-          <img id="addVideoThumbPreview" alt="Thumbnail preview" style="display:none;max-width:200px;border-radius:8px;border:1px solid var(--border)">
-          <p style="margin:0;font-size:.75rem;color:var(--muted)">Attach an image or type text to use for all selected videos. Leave empty to use Telegram’s thumbnail.</p>
-        </div>
-      </div>
-      <div class="form-group"><label>Post to channels</label><div id="addVideoChannels"></div><p id="addVideoChannelsEmpty" style="display:none;margin:0;font-size:.8rem;color:var(--muted)">No channels yet. Add a channel first.</p></div>
-    </div>
-    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="primary" id="confirmAddVideo">Upload</button></div>
-  </div>
-</div>
 <div class="modal-overlay" id="postVideoModal" style="display:none">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="postVideoTitle">
     <div class="modal-header"><h3 class="modal-title" id="postVideoTitle">Post Video to Channels</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
@@ -391,14 +371,6 @@ async function thumbnailFromInputs(textId, fileId){
   return '';
 }
 let videoChannelFilter = '';
-function readUploadChunk(blob){
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read the video file.'));
-    reader.onload = () => resolve(String(reader.result).split(',')[1]);
-    reader.readAsDataURL(blob);
-  });
-}
 function channelCheckboxes(channels, selected){
   return channels.map(c => '<label class="check-row"><input type="checkbox" value="'+escapeHtml(c.id)+'"'+(selected.includes(c.id)?' checked':'')+'><span>'+escapeHtml(c.title||c.id)+' <code style="font-size:.7rem">'+escapeHtml(c.id)+'</code></span></label>').join('');
 }
@@ -421,52 +393,16 @@ async function loadVideos(){
   const tabs = '<button class="tab'+(!videoChannelFilter?' active':'')+'" data-tab="">All</button>' + channels.map(c => '<button class="tab'+(videoChannelFilter===c.id?' active':'')+'" data-tab="'+escapeHtml(c.id)+'">'+escapeHtml(c.title||c.id)+'</button>').join('') + '<button class="tab tab-add" id="addChannelTab">+ Add Channel</button>';
   const checkHtml = check ? '<div class="card" style="margin:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
   $('#app').innerHTML =
-    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos • Pick a channel category to filter, then post videos to one or more channels</p></div><button class="primary" id="addVideoBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>Add Videos</button></div>' +
+    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos • Pick a channel category to filter, then post videos to one or more channels</p></div></div>' +
     '<div class="tabs" id="channelTabs">'+tabs+'</div>' +
     '<div class="card-body" style="padding:0">'+checkHtml+
-    (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>Video</th><th>Posted Channels</th><th style="width:150px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">'+(videoChannelFilter?'No videos in this channel':'No videos yet')+'</h3><p style="margin:0 0 1rem;color:var(--muted)">Post a video to the setup channel or upload it here with Add Videos.</p><button class="primary" id="addVideoBtn2">Add First Video</button></div>')+
+    (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>Video</th><th>Posted Channels</th><th style="width:150px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">'+(videoChannelFilter?'No videos in this channel':'No videos yet')+'</h3><p style="margin:0;color:var(--muted)">New videos come from the setup channel in Telegram.</p></div>')+
     '</div></div>';
   const pag = renderPagination(data.total||0, loadVideos);
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
   setupModals();
   $$('#channelTabs button[data-tab]').forEach(btn => btn.addEventListener('click', () => { videoChannelFilter = btn.dataset.tab || ''; currentPage = 1; loadVideos(); }));
   $('#addChannelTab')?.addEventListener('click', () => { $('#addChannelModal').style.display = 'flex'; });
-  const openAddModal = () => {
-    if($('#confirmAddVideo').disabled) return;
-    $('#addVideoChannels').innerHTML = channelCheckboxes(channels, videoChannelFilter?[videoChannelFilter]:[]);
-    $('#addVideoChannelsEmpty').style.display = channels.length ? 'none' : 'block';
-    $('#addVideoThumbFile').value = ''; $('#addVideoThumbText').value = ''; $('#addVideoThumbPreview').style.display = 'none';
-    $('#addVideoModal').style.display = 'flex';
-  };
-  $('#addVideoBtn')?.addEventListener('click', openAddModal);
-  $('#addVideoBtn2')?.addEventListener('click', openAddModal);
-  $('#newVideoFiles').onchange = () => {
-    const captions = $('#newVideoCaptions');
-    captions.replaceChildren();
-    Array.from($('#newVideoFiles').files).forEach((file, index) => {
-      const group = document.createElement('div');
-      group.className = 'form-group';
-      const label = document.createElement('label');
-      label.htmlFor = 'uploadCaption-' + index;
-      label.textContent = 'Caption (optional): ' + file.name;
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.id = label.htmlFor;
-      input.maxLength = 900;
-      input.dataset.fileIndex = String(index);
-      input.dataset.uploadId = crypto.randomUUID();
-      group.append(label, input);
-      captions.append(group);
-    });
-  };
-  $('#addVideoThumbFile').onchange = () => {
-    const file = $('#addVideoThumbFile').files?.[0];
-    const prev = $('#addVideoThumbPreview');
-    if(!file){ prev.style.display = 'none'; return; }
-    const r = new FileReader();
-    r.onload = () => { prev.src = String(r.result); prev.style.display = 'block'; };
-    r.readAsDataURL(file);
-  };
   $$('button[data-post]').forEach(btn => btn.addEventListener('click', () => {
     const id = btn.dataset.post; const item = items.find(x => x.file_id === id);
     postVideoId = id; $('#postVideoFileId').textContent = id;
@@ -476,65 +412,6 @@ async function loadVideos(){
     $('#postVideoModal').style.display = 'flex';
   }));
   $$('button[data-delete]').forEach(btn => btn.addEventListener('click', () => { deleteVideoId = btn.dataset.delete; $('#deleteVideoId').textContent = deleteVideoId; $('#deleteVideoModal').style.display = 'flex'; }));
-  $('#confirmAddVideo').onclick = async () => {
-    const btn = $('#confirmAddVideo');
-    if(btn.disabled) return;
-    const picker = $('#newVideoFiles');
-    const entries = $$('#newVideoCaptions input').map(input => ({ input, file: picker.files[Number(input.dataset.fileIndex)], caption: input.value }));
-    if(!entries.length) return showToast('Choose at least one MP4 video.', 'error');
-    if(entries.some(({file}) => !file || !file.name.toLowerCase().endsWith('.mp4') || file.size < 12 || file.size > 50000000)){
-      return showToast('Choose MP4 videos up to 50 MB each.', 'error');
-    }
-    const channelIds = $$('#addVideoChannels input:checked').map(i => i.value);
-    const progress = $('#videoUploadProgress');
-    btn.disabled = true; picker.disabled = true; btn.textContent = 'Uploading…';
-    let saved = 0, postingFailures = 0;
-    try {
-      let thumb = '';
-      if($('#addVideoThumbText').value.trim() || $('#addVideoThumbFile').files.length){
-        thumb = await thumbnailFromInputs('#addVideoThumbText', '#addVideoThumbFile');
-        if(!thumb) return;
-      }
-      const chunkSize = 2 * 1024 * 1024;
-      for(const {input, file, caption} of entries){
-        const upload = { upload_id: input.dataset.uploadId, size: file.size };
-        let result;
-        try {
-          for(let offset = 0; offset < file.size; offset += chunkSize){
-            progress.textContent = file.name + ' — ' + Math.floor(offset / file.size * 100) + '% uploaded';
-            const data = await readUploadChunk(file.slice(offset, offset + chunkSize));
-            const chunk = await api('upload-video-chunk', { method: 'POST', body: JSON.stringify({ ...upload, index: offset / chunkSize, data }) });
-            if(!chunk?.success) break;
-            if(offset + chunkSize >= file.size){
-              progress.textContent = file.name + ' — saving to Telegram…';
-              result = await api('upload-video', { method: 'POST', body: JSON.stringify({ ...upload, caption, thumb }) });
-            }
-          }
-        } catch {
-          showToast('Upload interrupted: ' + file.name, 'error');
-        }
-        if(!result?.success) continue;
-        saved++;
-        input.parentElement.remove();
-        if(channelIds.length){
-          progress.textContent = file.name + ' — posting to selected channels…';
-          try {
-            const posted = await api('post-video', { method: 'POST', body: JSON.stringify({ video_ids: [result.video_id], channel_ids: channelIds }) });
-            if(!posted?.success) postingFailures++;
-          } catch { postingFailures++; }
-        }
-      }
-      const failed = entries.length - saved;
-      showToast(saved+' uploaded'+(failed?', '+failed+' failed':'')+(postingFailures?'. Check posted channels before retrying from the library.':''), failed || postingFailures?'error':'success');
-      if(!failed){
-        $('#addVideoModal').style.display = 'none';
-        picker.value = ''; $('#addVideoThumbFile').value = ''; $('#addVideoThumbText').value = ''; $('#addVideoThumbPreview').style.display = 'none';
-      }
-      if(saved) await loadVideos();
-    } finally {
-      btn.disabled = false; picker.disabled = false; btn.textContent = 'Upload'; progress.textContent = '';
-    }
-  };
   $('#confirmPostVideo').onclick = async () => {
     const btn = $('#confirmPostVideo'), videoId = postVideoId;
     if(btn.disabled || !videoId) return;
