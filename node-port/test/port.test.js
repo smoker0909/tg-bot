@@ -61,6 +61,55 @@ test('verification, membership, next, random, reset and premium flows', async t 
   assert.equal((await f.store.snapshot()).progress['1'], 0);
 });
 
+test('channel posts hide play links behind a Get Video button', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.videos = ['video-one', 'video-two'];
+    s.channels = [{ id: '-1001', title: 'Media' }];
+    s.videoMeta['video-one'] = { caption: 'My caption' };
+    s.videoMeta['video-two'] = { caption: '', thumb: 'thumb-id' };
+    s.verification['7'] = { verified: true, expires_at: 1800000000000 };
+  });
+  const res = await f.app.publishVideo('video-one', ['-1001']);
+  assert.equal(res.success, true);
+  const send = f.calls.at(-1);
+  assert.equal(send.method, 'sendMessage');
+  assert.equal(send.args.text, 'My caption');
+  assert.doesNotMatch(send.args.text, /t\.me|https?:\/\//);
+  const button = send.args.reply_markup.inline_keyboard[0][0];
+  assert.equal(button.text, '🎬 Get Video');
+  const startUrl = new URL(button.url);
+  assert.equal(startUrl.origin, 'https://t.me');
+  assert.equal(startUrl.pathname, '/example_bot');
+  assert.match(startUrl.searchParams.get('start'), /^play_[a-f0-9]{32}$/);
+  const linkToken = startUrl.searchParams.get('start').slice(5);
+  let stored = await f.store.snapshot();
+  assert.equal(stored.playLinks[linkToken].video_id, 'video-one');
+  assert.equal(stored.channelPosts['-1001'][0].link, button.url);
+
+  await f.app.publishVideo('video-two', ['-1001']);
+  const photo = f.calls.at(-1);
+  assert.equal(photo.method, 'sendPhoto');
+  assert.equal(photo.args.caption, 'Tap the button below to watch this video.');
+  assert.doesNotMatch(photo.args.caption, /t\.me|https?:\/\//);
+  assert.equal(photo.args.reply_markup.inline_keyboard[0][0].text, '🎬 Get Video');
+
+  await f.app.handleUpdate({ update_id: 99, message: { chat: { id: 7 }, from: { id: 7, first_name: 'Tester' }, text: `/start play_${linkToken}` } });
+  assert.equal(f.calls.find(c => c.method === 'sendVideo').args.video, 'video-one');
+
+  await f.store.transaction(s => {
+    s.channelPosts['-1001'] = [{ id: 'post-one', video_id: 'video-one', message_id: 55, link: 'https://t.me/example_bot?start=play_old', token: 'a'.repeat(32), posted_at: new Date().toISOString() }];
+  });
+  const refreshed = await f.app.refreshChannelPosts();
+  assert.equal(refreshed.updated, 1);
+  assert.equal(refreshed.failed, 0);
+  const edit = f.calls.at(-1);
+  assert.equal(edit.method, 'editMessageCaption');
+  assert.equal(edit.args.caption, 'My caption');
+  assert.equal(edit.args.reply_markup.inline_keyboard[0][0].text, '🎬 Get Video');
+  assert.match(edit.args.reply_markup.inline_keyboard[0][0].url, /^https:\/\/t\.me\/example_bot\?start=play_/);
+});
+
 test('failed delivery does not advance; deletion failures remain queued for retry', async t => {
   const f = await fixture(t);
   await f.store.transaction(s => { s.videos = ['file']; s.verification['1'] = { verified: true, expires_at: 1800000000000 }; });
