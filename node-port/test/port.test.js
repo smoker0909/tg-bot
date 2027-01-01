@@ -268,6 +268,67 @@ test('required channel membership blocks existing, unverified and support users 
   assert.match(f.calls.at(-1).args.text, /Create a support ticket/i);
 });
 
+test('chat join request for required channel marks user as requested and allows proceeding', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.membershipChannels = [
+      { id: '-100701', title: 'Channel One', join_url: 'https://t.me/one', active: true },
+      { id: '-100702', title: 'Channel Two', join_url: 'https://t.me/two', active: true }
+    ];
+  });
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'getChatMember') return { status: 'left' };
+    return { message_id: f.calls.length };
+  };
+  let updateId = 0;
+  const joinRequest = (chatId) => ({ update_id: ++updateId, chat_join_request: {
+    chat: { id: chatId, type: 'channel' },
+    from: { id: 1, first_name: 'Tester' },
+    user_chat_id: 1,
+    date: Math.floor(f.app.clock() / 1000)
+  } });
+  const callback = data => ({ update_id: ++updateId, callback_query: {
+    id: `cb-${updateId}`, from: { id: 1, first_name: 'Tester' }, message: { chat: { id: 1 } }, data
+  } });
+  const lastMessage = () => f.calls.filter(c => c.method === 'sendMessage').at(-1);
+
+  // Request to join Channel One
+  await f.app.handleUpdate(joinRequest(-100701));
+  let s = await f.store.snapshot();
+  assert.equal(s.membershipRequests['1']['-100701'], f.app.clock());
+
+  // Membership check now counts the requested channel as joined
+  let membership = await f.app.checkMembership('1');
+  assert.equal(membership.joined.length, 1);
+  assert.equal(membership.joined[0].id, '-100701');
+  assert.equal(membership.missing.length, 1);
+  assert.equal(membership.missing[0].id, '-100702');
+
+  // User tries to use bot - still blocked for Channel Two
+  await f.app.handleUpdate(message('/start', 1, ++updateId));
+  let last = lastMessage();
+  assert.match(last.args.text, /You joined 1 of 2 required channels/i);
+  assert.match(last.args.text, /Channel One/);
+  assert.doesNotMatch(last.args.text, /Channel Two/);
+
+  // Request to join Channel Two
+  await f.app.handleUpdate(joinRequest(-100702));
+  s = await f.store.snapshot();
+  assert.equal(s.membershipRequests['1']['-100702'], f.app.clock());
+
+  // Now membership passes
+  membership = await f.app.checkMembership('1');
+  assert.equal(membership.joined.length, 2);
+  assert.equal(membership.missing.length, 0);
+  assert.equal(membership.ok, true);
+
+  // User can now proceed
+  await f.app.handleUpdate(message('/start', 1, ++updateId));
+  last = lastMessage();
+  assert.match(last.args.text, /free demo/i);
+});
+
 test('membership check reports joined channels, asks for remaining, and continues pending action after all joined', async t => {
   const f = await fixture(t);
   await f.store.transaction(s => {
