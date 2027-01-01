@@ -80,5 +80,18 @@ export class Store {
     this.chain = operation.catch(() => {});
     return operation;
   }
+  async putBlob(id, mime, data) {
+    if (!/^[a-f0-9]{16,64}$/.test(id)) throw new Error('Invalid blob id');
+    const dir = path.join(this.dir, 'blobs');
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+    await fs.writeFile(path.join(dir, `${id}.json`), JSON.stringify({ mime, data: Buffer.from(data).toString('base64') }), { mode: 0o600 });
+  }
+  async getBlob(id) {
+    if (!/^[a-f0-9]{16,64}$/.test(id)) return null;
+    try {
+      const parsed = JSON.parse(await fs.readFile(path.join(this.dir, 'blobs', `${id}.json`), 'utf8'));
+      return { mime: parsed.mime, data: Buffer.from(parsed.data, 'base64') };
+    } catch { return null; }
+  }
   async snapshot() { await this.chain; return structuredClone(this.state); }
 }
