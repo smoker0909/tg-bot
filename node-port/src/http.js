@@ -5,7 +5,6 @@ import { legacyStats, readActions, writeActions, readAdminAction, performAdminAc
 import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
 import { renderTextThumbnail } from './thumbnails.js';
-import { handleVideoUpload, VIDEO_CHUNK_BODY_LIMIT } from './video-upload.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 class RequestError extends Error {
@@ -197,13 +196,11 @@ export function createServer(app, config) {
         // New JSON API endpoints (POST actions)
         if (req.method === 'POST') {
           const action = url.pathname.slice('/admin/'.length);
-          const limit = action === 'upload-video-chunk' ? VIDEO_CHUNK_BODY_LIMIT : action === 'thumb-upload' ? 450000 : 65536;
-          const b = await readBody(req, limit);
-          if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
           if (action === 'upload-video' || action === 'upload-video-chunk') {
-            const result = await handleVideoUpload(app, action, b, cookie);
-            return json(res, result.success ? 200 : 400, result);
+            return json(res, 410, { error: 'Upload your video to the setup channel in Telegram.' });
           }
+          const b = await readBody(req, action === 'thumb-upload' ? 450000 : 65536);
+          if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
           if (action === 'set-video-thumbnail') {
             const id = b.video_id;
             const thumb = typeof b.thumb === 'string' ? b.thumb.trim().slice(0, 1024) : '';
