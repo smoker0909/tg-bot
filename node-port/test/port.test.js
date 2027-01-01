@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { runJobs } from '../src/jobs.js';
 import { Telegram, Shortener } from '../src/services.js';
 import { legacyPatternMatches, videoHealth } from '../src/video-health.js';
 import { performAdminAction } from '../src/admin-actions.js';
+import { performSupportMiniAction } from '../src/support-mini-app.js';
 
 // Fail closed if a test accidentally tries to contact an external service.
 const loopbackFetch = globalThis.fetch;
@@ -235,6 +237,96 @@ test('membership gate, verification failure and duplicate updates', async t => {
   const before = f.calls.length;
   await f.app.handleUpdate(message('/next', 1, 2));
   assert.equal(f.calls.length, before);
+});
+
+test('required channel membership blocks existing, unverified and support users until they join', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.membershipChannels = [{ id: '-100777', title: 'Members', join_url: 'https://t.me/members', active: true }];
+  });
+  let status = 'left';
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'getChatMember') return { status };
+    return { message_id: f.calls.length };
+  };
+  await f.app.handleUpdate(message('/start', 1, 1));
+  assert.match(f.calls.at(-1).args.text, /membership is required/i);
+  assert.equal((await f.store.snapshot()).verification['1'], undefined);
+  await f.app.handleUpdate(message('/support', 1, 2));
+  assert.match(f.calls.at(-1).args.text, /membership is required/i);
+  status = 'member';
+  await f.app.handleUpdate(message('/start', 1, 3));
+  assert.match(f.calls.at(-1).args.text, /Complete verification/i);
+  await f.app.handleUpdate(message('/support', 1, 4));
+  assert.match(f.calls.at(-1).args.text, /Create a support ticket/i);
+});
+
+test('play link continues after joining the required membership channel', async t => {
+  const f = await fixture(t);
+  const token = 'c'.repeat(32);
+  await f.store.transaction(s => {
+    s.videos = ['video-one'];
+    s.verification['1'] = { verified: true, expires_at: 1800000000000 };
+    s.playLinks[token] = { video_id: 'video-one', channel_id: '-1001', expires_at: 1800000000000 };
+    s.membershipChannels = [{ id: '-100777', title: 'Members', join_url: 'https://t.me/members', active: true }];
+  });
+  let status = 'left';
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'getChatMember') return { status };
+    if (method === 'sendVideo') return { message_id: 555 };
+    return { message_id: f.calls.length };
+  };
+  await f.app.handleUpdate(message(`/start play_${token}`, 1, 1));
+  let last = f.calls.at(-1);
+  assert.match(last.args.text, /membership is required/i);
+  const checkButton = last.args.reply_markup.inline_keyboard.at(-1)[0];
+  assert.equal(checkButton.callback_data, `check_membership:play:${token}`);
+  status = 'member';
+  await f.app.handleUpdate({
+    update_id: 2,
+    callback_query: { id: 'callback-1', from: { id: 1, first_name: 'Tester' }, message: { chat: { id: 1 } }, data: checkButton.callback_data }
+  });
+  const delivered = f.calls.find(c => c.method === 'sendVideo');
+  assert.ok(delivered);
+  assert.equal(delivered.args.chat_id, 1);
+  assert.equal(delivered.args.video, 'video-one');
+  const ready = f.calls.filter(c => c.method === 'sendMessage').at(-1);
+  assert.equal(ready.args.text, 'Your video is ready.');
+});
+
+function miniInitData(botToken, userId, authDate) {
+  const params = { auth_date: String(authDate), user: JSON.stringify({ id: userId, first_name: 'Tester' }) };
+  const payload = Object.keys(params).sort().map(key => `${key}=${params[key]}`).join('\n');
+  const secretKey = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const hash = createHmac('sha256', secretKey).update(payload).digest('hex');
+  return new URLSearchParams({ ...params, hash }).toString();
+}
+
+test('support mini app requests require channel membership for non-admin users', async t => {
+  const f = await fixture(t);
+  f.config.botToken = '123:test-token';
+  f.config.adminTelegramId = '999';
+  await f.store.transaction(s => {
+    s.membershipChannels = [{ id: '-100777', title: 'Members', join_url: 'https://t.me/members', active: true }];
+  });
+  let status = 'left';
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'getChatMember') return { status };
+    return { message_id: 1 };
+  };
+  const authDate = Math.floor(f.app.clock() / 1000);
+  let res = await performSupportMiniAction(f.app, { initData: miniInitData(f.config.botToken, 1, authDate), telegramUserId: '1', action: 'list' });
+  assert.equal(res[0], 403);
+  assert.match(res[1].error, /Join all required channels/i);
+  status = 'member';
+  res = await performSupportMiniAction(f.app, { initData: miniInitData(f.config.botToken, 1, authDate), telegramUserId: '1', action: 'list' });
+  assert.equal(res[0], 200);
+  status = 'left';
+  res = await performSupportMiniAction(f.app, { initData: miniInitData(f.config.botToken, 999, authDate), telegramUserId: '999', action: 'list' });
+  assert.equal(res[0], 200);
 });
 
 test('admin manages multiple membership channels without exposing the setup channel', async t => {
