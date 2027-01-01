@@ -5,10 +5,10 @@ export const initialState = () => ({
   videos: [], progress: {}, requests: {}, verification: {}, premium: {},
   tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {},
   channels: [], videoMeta: {}, videoLinks: {}, activeVideo: '', activeMessages: {}, playLinks: {},
-  channelPosts: {}, controlPosts: {}, pending: {}
+  channelPosts: {}, controlPosts: {}, pending: {}, membershipChannels: []
 });
 const records = ['progress','requests','verification','premium','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks','channelPosts','controlPosts','pending'];
-const arrays = ['videos','tickets','broadcasts','queue','logs','channels'];
+const arrays = ['videos','tickets','broadcasts','queue','logs','channels','membershipChannels'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const identifier = value => (typeof value === 'string' && value.length > 0) || (Number.isSafeInteger(value));
@@ -20,6 +20,8 @@ export function validateState(state) {
   if (state.broadcasts && state.broadcasts.some(b => !isRecord(b) || !Array.isArray(b.recipients) || b.recipients.some(r => !isRecord(r)))) throw new Error('Invalid state field: broadcasts');
   if (state.videos && state.videos.some(v => typeof v !== 'string' || !v)) throw new Error('Invalid state field: videos');
   if (state.channels && state.channels.some(c => !isRecord(c) || typeof c.id !== 'string' || !c.id)) throw new Error('Invalid state field: channels');
+  if (state.membershipChannels && state.membershipChannels.some(c => !isRecord(c) || typeof c.id !== 'string' || !c.id ||
+    typeof c.join_url !== 'string' || !/^https:\/\//i.test(c.join_url) || (c.active != null && typeof c.active !== 'boolean'))) throw new Error('Invalid state field: membershipChannels');
   if (state.videoMeta && Object.values(state.videoMeta).some(v => !isRecord(v))) throw new Error('Invalid state field: videoMeta');
   if (state.videoLinks && Object.values(state.videoLinks).some(v => typeof v !== 'string')) throw new Error('Invalid state field: videoLinks');
   if (state.activeMessages && Object.values(state.activeMessages).some(v => !isRecord(v))) throw new Error('Invalid state field: activeMessages');
