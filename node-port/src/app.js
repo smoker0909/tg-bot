@@ -6,6 +6,7 @@ export const FREE_DEMO_VIDEOS = 3;
 export const PASS_VIDEO_LIMIT = 20;
 export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
 export const USER_DELETE_GRACE_MS = 24 * 60 * 60 * 1000;
+export const WEBHOOK_ALLOWED_UPDATES = ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request'];
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
 const activeMember = member => ['creator','administrator','member'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member === true);
 const leftMember = member => ['left','kicked'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member !== true);
@@ -98,11 +99,14 @@ export class App {
       !this.isSetupChannel(c.id, c.username) && String(c.id) !== String(this.config.channelId || ''));
   }
   async checkMembership(user) {
-    const required = this.requiredMembershipChannels(await this.store.snapshot());
+    const state = await this.store.snapshot();
+    const required = this.requiredMembershipChannels(state);
+    const requests = state.membershipRequests?.[user] || {};
     const joined = [], missing = [];
     for (const channel of required) {
       const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
-      (activeMember(r) ? joined : missing).push(channel);
+      const requested = Object.hasOwn(requests, String(channel.id));
+      (activeMember(r) || requested ? joined : missing).push(channel);
     }
     return { required, joined, missing, ok: missing.length === 0 };
   }
@@ -189,7 +193,7 @@ export class App {
     s.users[user] = { ...s.users[user], membership_ok: membershipOk, membership_checked_at: new Date(this.clock()).toISOString() };
   }
   hasUserData(s, user) {
-    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending','membershipPending']) {
+    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending','membershipPending','membershipRequests']) {
       if (s[group] && Object.hasOwn(s[group], user)) return true;
     }
     if (s.rates && Object.hasOwn(s.rates, `play_${user}`)) return true;
@@ -200,7 +204,7 @@ export class App {
   }
   removeUserData(s, user, reason = 'left') {
     let changed = false;
-    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending','membershipPending']) {
+    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending','membershipPending','membershipRequests']) {
       if (s[group] && Object.hasOwn(s[group], user)) { delete s[group][user]; changed = true; }
     }
     const rateKey = `play_${user}`;
@@ -677,10 +681,26 @@ export class App {
       return released;
     });
   }
+  async handleChatJoinRequest(request) {
+    const chatId = String(request?.chat?.id ?? '');
+    const user = String(request?.from?.id ?? '');
+    if (!/^-?[1-9]\d{0,19}$/.test(chatId) || !/^\d{1,20}$/.test(user)) return false;
+    const state = await this.store.snapshot();
+    if (!this.requiredMembershipChannels(state).some(channel => String(channel.id) === chatId)) return false;
+    return this.withUser(user, () => this.store.transaction(s => {
+      if (!s.membershipRequests) s.membershipRequests = {};
+      const req = s.membershipRequests[user] || {};
+      req[chatId] = this.clock();
+      s.membershipRequests[user] = req;
+      return true;
+    }));
+  }
   async handleUpdate(update) {
     // Schedule stored user data deletion 24 hours after a user blocks the bot or leaves a required channel.
     if (update.my_chat_member) return this.handleMyChatMember(update.my_chat_member);
     if (update.chat_member) return this.handleChatMember(update.chat_member);
+    // Handle chat join requests for required membership channels
+    if (update.chat_join_request) return this.handleChatJoinRequest(update.chat_join_request);
     // Handle channel posts: video ingestion from main or media channels
     const post = update.channel_post;
     if (post?.chat?.id && (post.video || post.document?.mime_type === 'video/mp4')) {
