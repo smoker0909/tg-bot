@@ -105,12 +105,13 @@ export class App {
     const joined = [], requestedChannels = [], missing = [];
     for (const channel of required) {
       const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
-      const requested = Object.hasOwn(requests, String(channel.id));
+      const chanId = String(channel.id);
+      const requested = Object.hasOwn(requests, chanId) || (channel.username && Object.hasOwn(requests, '@' + channel.username.toLowerCase()));
       if (activeMember(r)) joined.push(channel);
       else if (requested) requestedChannels.push(channel);
       else missing.push(channel);
     }
-    return { required, joined, requested: requestedChannels, missing, ok: missing.length === 0 };
+    return { required, joined, requested: requestedChannels, missing, ok: missing.length === 0, userId: user };
   }
   async member(user) {
     return (await this.checkMembership(user)).ok;
@@ -304,8 +305,18 @@ export class App {
     }
     return `Channel membership is required.\n\n${lines.join('\n')}`;
   }
-  membershipRows(membership, pendingPlay = '') {
-    const rows = membership.missing.map(c => [{ text: ('Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
+  membershipRows(membership, pendingPlay = '', userId = '') {
+    const state = this.store.snapshot ? null : null; // placeholder for sync version
+    // This is now sync - requests must be passed via membership.requests or we rely on checkMembership's requested array
+    const rows = membership.missing.map(c => {
+      // checkMembership already puts requested channels in membership.requested, not missing
+      // But as a fallback, check if the channel is actually requested
+      const isRequested = membership.requested?.some(rc => rc.id === c.id) || false;
+      if (isRequested) {
+        return [{ text: `⏳ ${String(c.title || 'channel').slice(0, 55)} (requested)`, callback_data: 'noop' }];
+      }
+      return [{ text: ('Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }];
+    });
     if (membership.requested?.length) {
       for (const c of membership.requested) {
         rows.push([{ text: `⏳ ${String(c.title || 'channel').slice(0, 55)} (requested)`, callback_data: 'noop' }]);
@@ -709,11 +720,13 @@ export class App {
     const user = String(request?.from?.id ?? '');
     if (!/^-?[1-9]\d{0,19}$/.test(chatId) || !/^\d{1,20}$/.test(user)) return false;
     const state = await this.store.snapshot();
-    if (!this.requiredMembershipChannels(state).some(channel => String(channel.id) === chatId)) return false;
+    const channel = this.requiredMembershipChannels(state).find(c => String(c.id) === chatId || (c.username && '@' + c.username.toLowerCase() === chatId));
+    if (!channel) return false;
     return this.withUser(user, () => this.store.transaction(s => {
       if (!s.membershipRequests) s.membershipRequests = {};
       const req = s.membershipRequests[user] || {};
       req[chatId] = this.clock();
+      if (channel.username) req['@' + channel.username.toLowerCase()] = this.clock();
       s.membershipRequests[user] = req;
       return true;
     }));
