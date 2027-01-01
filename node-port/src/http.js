@@ -296,6 +296,21 @@ export function createServer(app, config) {
           if (resource === 'membership-channels') {
             return json(res, 200, { channels: s.membershipChannels || [] });
           }
+          if (resource === 'membership-check') {
+            const userId = String(url.searchParams.get('user_id') || '').trim();
+            if (!/^[1-9]\d{0,19}$/.test(userId)) return json(res, 400, { error: 'Invalid Telegram user ID' });
+            try {
+              const membership = await app.checkMembership(userId);
+              return json(res, 200, {
+                user_id: userId,
+                ok: membership.ok,
+                required: membership.required.map(c => ({ id: c.id, title: c.title || c.id })),
+                missing: membership.missing.map(c => ({ id: c.id, title: c.title || c.id }))
+              });
+            } catch (e) {
+              return json(res, 502, { error: String(e?.message || e).slice(0, 200) });
+            }
+          }
           if (resource === 'video-meta') {
             const videoId = url.searchParams.get('video_id') || '';
             return json(res, 200, { video_id: videoId, meta: s.videoMeta?.[videoId] || null });
