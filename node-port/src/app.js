@@ -83,7 +83,10 @@ export class App {
     return [...ids];
   }
   async extractVideoMeta(video) {
-    let meta = { thumb: (video.thumb && video.thumb.file_id) || '', caption: '' };
+    const meta = { thumb: video.thumbnail?.file_id || video.thumb?.file_id || '' };
+    // The hosted Bot API cannot get a download path for files above 20 MB.
+    // Telegram already supplied the file ID needed for playback.
+    if (video.file_size > 20_000_000) return meta;
     try {
       const info = await this.telegram.call('getFile', { file_id: video.file_id });
       if (info?.file_path) meta.file_path = String(info.file_path).slice(0, 500);
@@ -95,7 +98,8 @@ export class App {
     const channelId = String(post.chat.id);
     const mainId = String(this.config.channelId || '').replace(/^@/, '');
     const isMain = !mainId || channelId === mainId || channelId === this.config.channelId || channelId === `@${mainId}`;
-    const video = post.video;
+    const document = isMain && post.document?.mime_type === 'video/mp4' ? post.document : null;
+    const video = post.video || document;
     if (!video) return; // photo-only posts are media notifications, not library uploads
     if ((s.channelPosts?.[channelId] || []).some(p => p.message_id === post.message_id)) return; // our own published post
     const id = video.file_id;
@@ -107,6 +111,7 @@ export class App {
       const prev = st.videoMeta[id] || {};
       st.videoMeta[id] = {
         ...prev,
+        media_type: post.video ? 'video' : 'document',
         thumb: prev.thumb || meta.thumb || '',
         file_path: meta.file_path || prev.file_path || '',
         caption: typeof post.caption === 'string' ? post.caption.slice(0, 900) : (prev.caption || ''),
@@ -279,7 +284,7 @@ export class App {
   async handleUpdate(update) {
     // Handle channel posts: video ingestion from main or media channels
     const post = update.channel_post;
-    if (post && post.chat?.id && (post.video || post.photo)) {
+    if (post?.chat?.id && (post.video || post.document?.mime_type === 'video/mp4')) {
       return this.handleChannelPost(post);
     }
     // Points: deep link t.me/<bot>?start=play_<token>
@@ -371,7 +376,10 @@ export class App {
       await this.store.transaction(s => { s.rates[rateKey] = this.clock(); });
       let result;
       try {
-        result = await this.telegram.call('sendVideo', { chat_id: chat, video: videoId, caption: 'Video delivered!', protect_content: true });
+        const document = state.videoMeta[videoId]?.media_type === 'document';
+        result = await this.telegram.call(document ? 'sendDocument' : 'sendVideo', {
+          chat_id: chat, [document ? 'document' : 'video']: videoId, caption: 'Video delivered!', protect_content: true
+        });
       } catch (e) {
         await this.log(`Play delivery failed for video ${videoId.slice(0, 24)}: ${String(e?.message || e).slice(0, 180)}`, 'error');
         return this.send(chat, 'This video is unavailable right now. Please open another video link from the channel.', null);
