@@ -1,0 +1,39 @@
+:root {
+  color-scheme: var(--tg-color-scheme, light);
+  color: var(--tg-theme-text-color, #182433);
+  background: var(--tg-theme-bg-color, #fff);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+main {
+  max-width: 38rem;
+  margin: 0 auto;
+  padding: max(1rem, var(--tg-content-safe-area-inset-top, 0px)) 1rem max(1rem, var(--tg-content-safe-area-inset-bottom, 0px));
+}
+h1 { margin: 0; font-size: 1.75rem; }
+h2 { margin: 0; font-size: 1.15rem; }
+form, article, #conversation li {
+  padding: 1rem;
+  margin-block: 0.75rem;
+  border-radius: 0.75rem;
+  background: var(--tg-theme-secondary-bg-color, #f0f4f8);
+}
+label { display: block; margin-block: 0.75rem; }
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--tg-theme-bg-color, #fff);
+  border: 1px solid var(--tg-theme-hint-color, #657686);
+  border-radius: 0.5rem;
+  padding: 0.55rem 0.7rem;
+}
+input, select, textarea { display: block; width: 100%; margin-block-start: 0.25rem; }
+button { cursor: pointer; min-height: 2.75rem; }
+button:disabled { opacity: 0.55; cursor: default; }
+.primary { width: 100%; background: var(--tg-theme-button-color, #17609a); color: var(--tg-theme-button-text-color, #fff); border-color: transparent; }
+.row:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+ul { list-style: none; padding: 0; }
+#tickets button { width: 100%; text-align: start; margin-block-end: 0.5rem; overflow-wrap: anywhere; }
+#tickets span { display: block; }
+.message { white-space: pre-wrap; overflow-wrap: anywhere; }
+.muted { font-size: 0.875rem; }
