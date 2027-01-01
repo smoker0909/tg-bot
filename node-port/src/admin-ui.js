@@ -38,6 +38,7 @@ button:hover{background:var(--card-hover);border-color:var(--border)}button:acti
 button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}button.primary:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
 button.danger{background:var(--danger);color:#fff;border-color:var(--danger)}button.danger:hover{background:var(--danger-hover);border-color:var(--danger-hover)}
 button.ghost{background:transparent}button.ghost:hover{background:var(--card-hover);border-color:var(--border)}
+#confirmPostVideo[hidden]{display:none}
 button.icon-only{padding:.5rem}.btn-group{display:inline-flex;gap:.35rem}
 input,select,textarea{font-family:inherit;font-size:.875rem;padding:.55rem .85rem;border:1px solid var(--border);background:var(--card);color:var(--fg);border-radius:var(--radius-sm);transition:all var(--transition);width:100%}
 input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-weak)}
@@ -153,17 +154,18 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
     <div class="modal-header"><h3 class="modal-title" id="postVideoTitle">Post Video to Channels</h3><button class="modal-close" data-close aria-label="Close">✕</button></div>
     <div class="modal-body">
       <div class="form-group"><label>Video</label><code id="postVideoFileId" style="display:block;padding:.5rem;word-break:break-all;font-size:.75rem"></code></div>
-      <div class="form-group"><label>Select channels</label><div id="postVideoChannels"></div></div>
-      <div class="form-group"><label>Change thumbnail (optional)</label>
+      <div class="form-group" id="postVideoTargets"><label>Select channels</label><div id="postVideoChannels"></div><p class="card-subtitle">Each selected channel gets its own post with a play link.</p></div>
+      <div class="form-group">
         <div style="display:flex;flex-direction:column;gap:.5rem">
+          <label for="postVideoThumbFile">Upload a thumbnail image</label>
           <input type="file" id="postVideoThumbFile" accept="image/png,image/jpeg,image/webp">
-          <input type="text" id="postVideoThumbText" placeholder="Or write text to render as thumbnail (max 120 chars)" maxlength="120" autocomplete="off">
-          <p style="margin:0;font-size:.75rem;color:var(--muted)">Leave empty to keep current thumbnail. New thumbnail is saved before posting.</p>
+          <label for="postVideoThumbText">Or create a thumbnail from text</label>
+          <input type="text" id="postVideoThumbText" placeholder="Enter up to 120 characters" maxlength="120" autocomplete="off">
+          <p class="card-subtitle" id="postVideoThumbStatus"></p>
         </div>
       </div>
-      <p style="margin:0;font-size:.78rem;color:var(--muted)">Each channel gets its own post with a play link. You can select one or several channels.</p>
     </div>
-    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="primary" id="confirmPostVideo">Post</button></div>
+    <div class="modal-footer"><button class="ghost" data-close>Cancel</button><button class="ghost" id="saveVideoThumbnail">Save thumbnail</button><button class="primary" id="confirmPostVideo">Post</button></div>
   </div>
 </div>
 <div class="modal-overlay" id="deleteVideoModal" style="display:none">
@@ -375,25 +377,31 @@ function channelCheckboxes(channels, selected){
   return channels.map(c => '<label class="check-row"><input type="checkbox" value="'+escapeHtml(c.id)+'"'+(selected.includes(c.id)?' checked':'')+'><span>'+escapeHtml(c.title||c.id)+' <code style="font-size:.7rem">'+escapeHtml(c.id)+'</code></span></label>').join('');
 }
 async function loadVideos(){
-  const [data, chData] = await Promise.all([api('videos?page='+currentPage+'&limit='+pageSize), api('media-channels')]);
+  const channelFilter = videoChannelFilter;
+  const query = new URLSearchParams({source:'setup', page:currentPage, limit:pageSize, channel_id:channelFilter});
+  const [data, chData] = await Promise.all([api('videos?'+query), api('media-channels')]);
+  if(channelFilter !== videoChannelFilter) return;
   if(!data) return;
   const items = data.items || [], check = data.last_check || null;
   const channels = (chData && chData.channels) || [];
-  if(videoChannelFilter && !channels.some(c => c.id === videoChannelFilter)) videoChannelFilter = '';
-  const visible = items.filter(it => !videoChannelFilter || (it.posts||[]).some(p => p.channel_id === videoChannelFilter));
-  const rows = visible.map((it, i) => {
+  if(chData && channelFilter && !channels.some(c => c.id === channelFilter)){
+    videoChannelFilter = ''; currentPage = 1; return loadVideos();
+  }
+  currentPage = data.page;
+  const rows = items.map((it, i) => {
     const idx = (currentPage-1)*pageSize + i + 1;
     const badges = (it.posts||[]).map(p => {
       const ch = channels.find(c => c.id === p.channel_id);
       return '<a class="badge badge-info" style="text-decoration:none" target="_blank" rel="noopener" href="'+escapeHtml(p.link||'#')+'" title="'+escapeHtml(p.link||'')+'">'+escapeHtml((ch && (ch.title||ch.id)) || p.channel_id)+'</a>';
     }).join(' ');
     const cap = it.caption ? '<span class="vid-cap" title="'+escapeHtml(it.caption)+'">'+escapeHtml(it.caption)+'</span>' : '';
-    return '<tr><td>'+idx+'</td><td><div class="vid-cell"><code>'+escapeHtml(it.file_id)+'</code>'+(it.thumb?'<span class="badge badge-success" style="width:fit-content">Thumbnail</span>':'')+cap+'</div></td><td>'+(badges||'<span style="color:var(--muted);font-size:.78rem">Not posted</span>')+'</td><td><div class="actions-cell"><button class="primary" style="padding:.35rem .7rem;font-size:.75rem" data-post="'+escapeHtml(it.file_id)+'">Post…</button><button class="icon-btn danger" data-delete="'+escapeHtml(it.file_id)+'" title="Delete" aria-label="Delete video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button></div></td></tr>';
+    const id = escapeHtml(it.file_id);
+    return '<tr><td>'+idx+'</td><td><div class="vid-cell"><code>'+id+'</code>'+(it.thumb?'<span class="badge badge-success" style="width:fit-content">Thumbnail set</span>':'')+cap+'</div></td><td>'+(badges||'<span style="color:var(--muted);font-size:.78rem">Not posted</span>')+'</td><td><div class="actions-cell"><button class="ghost" data-edit-thumbnail="'+id+'">Edit thumbnail</button><button class="primary" style="padding:.35rem .7rem;font-size:.75rem" data-post="'+id+'">Post…</button><button class="icon-btn danger" data-delete="'+id+'" title="Delete" aria-label="Delete video"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button></div></td></tr>';
   }).join('');
   const tabs = '<button class="tab'+(!videoChannelFilter?' active':'')+'" data-tab="">All</button>' + channels.map(c => '<button class="tab'+(videoChannelFilter===c.id?' active':'')+'" data-tab="'+escapeHtml(c.id)+'">'+escapeHtml(c.title||c.id)+'</button>').join('') + '<button class="tab tab-add" id="addChannelTab">+ Add Channel</button>';
   const checkHtml = check ? '<div class="card" style="margin:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
   $('#app').innerHTML =
-    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos • Pick a channel category to filter, then post videos to one or more channels</p></div></div>' +
+    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos from the setup channel • Manage thumbnails or post to media channels</p></div></div>' +
     '<div class="tabs" id="channelTabs">'+tabs+'</div>' +
     '<div class="card-body" style="padding:0">'+checkHtml+
     (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>Video</th><th>Posted Channels</th><th style="width:150px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">'+(videoChannelFilter?'No videos in this channel':'No videos yet')+'</h3><p style="margin:0;color:var(--muted)">New videos come from the setup channel in Telegram.</p></div>')+
@@ -403,32 +411,60 @@ async function loadVideos(){
   setupModals();
   $$('#channelTabs button[data-tab]').forEach(btn => btn.addEventListener('click', () => { videoChannelFilter = btn.dataset.tab || ''; currentPage = 1; loadVideos(); }));
   $('#addChannelTab')?.addEventListener('click', () => { $('#addChannelModal').style.display = 'flex'; });
-  $$('button[data-post]').forEach(btn => btn.addEventListener('click', () => {
-    const id = btn.dataset.post; const item = items.find(x => x.file_id === id);
+  $$('button[data-post], button[data-edit-thumbnail]').forEach(btn => btn.addEventListener('click', () => {
+    if($('#confirmPostVideo').disabled || $('#saveVideoThumbnail').disabled) return;
+    const editOnly = btn.hasAttribute('data-edit-thumbnail');
+    const id = editOnly ? btn.dataset.editThumbnail : btn.dataset.post;
+    const item = items.find(x => x.file_id === id);
     postVideoId = id; $('#postVideoFileId').textContent = id;
     $('#postVideoThumbFile').value = ''; $('#postVideoThumbText').value = '';
+    $('#postVideoTitle').textContent = editOnly ? 'Edit thumbnail' : 'Post Video to Channels';
+    $('#postVideoTargets').hidden = editOnly;
+    $('#confirmPostVideo').hidden = editOnly;
+    $('#postVideoThumbStatus').textContent = item?.thumb ? 'A thumbnail is already set. Save to replace it for future posts.' : 'No thumbnail set. Choose an image or enter text.';
     const posted = (item && item.posts || []).map(p => p.channel_id);
     $('#postVideoChannels').innerHTML = channelCheckboxes(channels, posted);
     $('#postVideoModal').style.display = 'flex';
+    if(editOnly) $('#postVideoThumbFile').focus();
   }));
   $$('button[data-delete]').forEach(btn => btn.addEventListener('click', () => { deleteVideoId = btn.dataset.delete; $('#deleteVideoId').textContent = deleteVideoId; $('#deleteVideoModal').style.display = 'flex'; }));
+  const hasThumbnailInput = () => !!($('#postVideoThumbText').value.trim() || $('#postVideoThumbFile').files?.[0]);
+  const saveThumbnail = async videoId => {
+    const thumb = await thumbnailFromInputs('#postVideoThumbText', '#postVideoThumbFile');
+    if(!thumb) return false;
+    const result = await api('set-video-thumbnail', { method: 'POST', body: JSON.stringify({ video_id: videoId, thumb }) });
+    return !!result?.success;
+  };
+  $('#saveVideoThumbnail').onclick = async () => {
+    const btn = $('#saveVideoThumbnail'), videoId = postVideoId;
+    if(btn.disabled || $('#confirmPostVideo').disabled || !videoId) return;
+    if(!hasThumbnailInput()) return showToast('Choose an image or enter thumbnail text.', 'error');
+    btn.disabled = true;
+    try {
+      if(await saveThumbnail(videoId)){
+        $('#postVideoModal').style.display = 'none';
+        showToast('Thumbnail saved', 'success');
+        await loadVideos();
+      }
+    } catch { showToast('Could not save thumbnail. Try again.', 'error'); }
+    finally { btn.disabled = false; }
+  };
   $('#confirmPostVideo').onclick = async () => {
     const btn = $('#confirmPostVideo'), videoId = postVideoId;
-    if(btn.disabled || !videoId) return;
+    if(btn.disabled || $('#saveVideoThumbnail').disabled || !videoId) return;
     const channelIds = $$('#postVideoChannels input:checked').map(i => i.value);
     if(!channelIds.length) return showToast('Select at least one channel', 'error');
     btn.disabled = true; btn.textContent = 'Posting…';
-    const wantThumb = !!($('#postVideoThumbText').value.trim() || $('#postVideoThumbFile').files?.[0]);
-    if(wantThumb){
-      const thumb = await thumbnailFromInputs('#postVideoThumbText', '#postVideoThumbFile');
-      if(!thumb){ btn.disabled = false; btn.textContent = 'Post'; return; }
-      const upd = await api('set-video-thumbnail', { method: 'POST', body: JSON.stringify({ video_id: videoId, thumb }) });
-      if(!upd || !upd.success){ btn.disabled = false; btn.textContent = 'Post'; return; }
-    }
-    const res = await api('post-video', { method: 'POST', body: JSON.stringify({ video_ids: [videoId], channel_ids: channelIds }) });
-    if(res && res.success) showToast('Posted to '+channelIds.length+' channel(s)', 'success'); else if(res) showToast(res.message || 'Posting failed', 'error');
-    btn.disabled = false; btn.textContent = 'Post';
-    if(res && res.success){ $('#postVideoModal').style.display = 'none'; $('#postVideoThumbFile').value = ''; $('#postVideoThumbText').value = ''; loadVideos(); }
+    try {
+      if(hasThumbnailInput() && !await saveThumbnail(videoId)) return;
+      const res = await api('post-video', { method: 'POST', body: JSON.stringify({ video_ids: [videoId], channel_ids: channelIds }) });
+      if(res?.success){
+        showToast('Posted to '+channelIds.length+' channel(s)', 'success');
+        $('#postVideoModal').style.display = 'none';
+        await loadVideos();
+      }
+    } catch { showToast('Could not finish posting. Check the channel before retrying.', 'error'); }
+    finally { btn.disabled = false; btn.textContent = 'Post'; }
   };
   $('#confirmAddChannel').onclick = async () => {
     const id = $('#newChannelId').value.trim(); if(!id) return showToast('Enter a channel ID', 'error');
