@@ -2,6 +2,9 @@ import { token, equal } from './services.js';
 import { renderTextThumbnail } from './thumbnails.js';
 
 const DAY = 86400000;
+const FREE_DEMO_VIDEOS = 3;
+const PASS_VIDEO_LIMIT = 20;
+const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
 const VIDEO_BUTTON_TEXT = '🎬 Get Video';
 const videoCaption = meta => (typeof meta?.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : 'Tap the button below to watch this video.').slice(0, 800);
@@ -39,20 +42,53 @@ export class App {
     await this.store.transaction(s => { s[kind][user] = { user_name: name, token: raw, short_url: short, created_at: now, expires_at: now + DAY, verified: false }; });
     return short;
   }
+  async ensureVerificationLink(user, name) {
+    const existing = (await this.store.snapshot()).verification[user];
+    if (existing && !existing.verified && !existing.used_at && existing.expires_at > this.clock() && existing.short_url) return existing.short_url;
+    return this.makeLink(user, name, 'verification');
+  }
+  playAccessState(state, user) {
+    const access = state.playAccess?.[user] || {};
+    const now = this.clock();
+    const freeUsed = Number(access.free_used || 0);
+    const passUsed = Number(access.pass_used || 0);
+    const passExpiresAt = Number(access.pass_expires_at || 0);
+    const passStartedAt = Number(access.pass_started_at || 0);
+    if (passExpiresAt > now) {
+      if (passUsed < PASS_VIDEO_LIMIT) {
+        return { allowed: true, mode: 'pass', remaining: PASS_VIDEO_LIMIT - passUsed, free_used: freeUsed, pass_used: passUsed, pass_expires_at: passExpiresAt };
+      }
+      return { allowed: false, reason: 'pass_complete', free_used: freeUsed, pass_used: passUsed, pass_expires_at: passExpiresAt };
+    }
+    if (passStartedAt > 0) return { allowed: false, reason: 'pass_expired', free_used: freeUsed, pass_used: passUsed, pass_expires_at: passExpiresAt };
+    if (freeUsed < FREE_DEMO_VIDEOS) {
+      return { allowed: true, mode: 'free', remaining: FREE_DEMO_VIDEOS - freeUsed, free_used: freeUsed, pass_used: passUsed, pass_expires_at: 0 };
+    }
+    return { allowed: false, reason: 'free_exhausted', free_used: freeUsed, pass_used: passUsed, pass_expires_at: 0 };
+  }
   async verified(user) {
-    const s = await this.store.snapshot(), v = s.verification[user];
-    return !!(v?.verified && v.expires_at > this.clock());
+    const access = this.playAccessState(await this.store.snapshot(), user);
+    return !!(access.allowed && access.mode === 'pass');
   }
   async verify(user, raw) {
     return this.store.transaction(s => {
-      const v = s.verification[user];
-      if (!v || v.expires_at <= this.clock() || !equal(v.token, raw)) return false;
-      v.verified = true; v.last_verification = this.clock(); return true;
+      const now = this.clock(), v = s.verification[user];
+      if (!v || v.expires_at <= now || v.verified || v.used_at || !equal(v.token, raw)) return false;
+      v.verified = true; v.last_verification = now; v.used_at = now;
+      if (!s.playAccess) s.playAccess = {};
+      const access = s.playAccess[user] || { free_used: 0, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
+      access.free_used = Math.max(Number(access.free_used || 0), FREE_DEMO_VIDEOS);
+      access.pass_started_at = now;
+      access.pass_expires_at = now + PASS_DURATION_MS;
+      access.pass_used = 0;
+      access.passes = Number(access.passes || 0) + 1;
+      s.playAccess[user] = access;
+      return true;
     });
   }
   async canVerify(user, raw) {
     const v = (await this.store.snapshot()).verification[user];
-    return !!(v && v.expires_at > this.clock() && equal(v.token, raw));
+    return !!(v && !v.verified && !v.used_at && v.expires_at > this.clock() && equal(v.token, raw));
   }
   requiredMembershipChannels(state) {
     return (state.membershipChannels || []).filter(c => c && typeof c.id === 'string' && c.id && c.active !== false &&
@@ -427,6 +463,19 @@ export class App {
     });
     return this.send(user, result === 'duplicate' ? 'Channel already added.' : 'Channel added: ' + id + (title ? ' (' + title + ')' : ''), null);
   }
+  async sendVerificationPrompt(chat, user, name, access, pendingPlay) {
+    const intro = access.reason === 'pass_expired'
+      ? 'Your 3-hour access has expired.'
+      : access.reason === 'pass_complete'
+        ? 'You have completed 20 videos in this pass.'
+        : 'Your 3 free demo videos are complete.';
+    let url;
+    try { url = await this.ensureVerificationLink(user, name); }
+    catch { return this.send(chat, 'Verification is currently unavailable. Please try again later.', null); }
+    const rows = [[{ text: '✅ Verify with GP Links', url }]];
+    rows.push([{ text: 'Check verification', callback_data: pendingPlay ? `check_verification:play:${pendingPlay}` : 'check_verification' }]);
+    return this.send(chat, `${intro} Verify with GP Links to unlock 20 more videos for 3 hours.`, { inline_keyboard: rows }, 10);
+  }
   async handlePlayLink(update, rawToken) {
     const s = await this.store.snapshot();
     const entry = s.playLinks[rawToken];
@@ -494,7 +543,9 @@ export class App {
     let replayToken = '';
     if (cb && typeof cb.data === 'string') {
       const replay = /^check_membership:play:([a-f0-9]{16,64})$/.exec(cb.data);
+      const verificationReplay = /^check_verification:play:([a-f0-9]{16,64})$/.exec(cb.data);
       if (replay) { action = 'check_membership'; replayToken = replay[1]; }
+      else if (verificationReplay) { action = 'check_verification'; replayToken = verificationReplay[1]; }
     }
     if (action === 'addchannel' && String(chat) === user) {
       if (this.config.adminTelegramId && user !== String(this.config.adminTelegramId)) return this.send(chat, 'Not authorized.', null);
@@ -527,25 +578,30 @@ export class App {
       const url = new URL('/support', this.config.baseUrl); url.searchParams.set('user_id', user); url.searchParams.set('link', link); url.searchParams.set('name', name);
       return this.send(chat, 'Create a support ticket:', { inline_keyboard: [[{ text: 'Open support', url: url.href }]] });
     }
-    if (!await this.verified(user)) {
-      if (action === 'check_verification') return this.send(chat, 'Verification is not complete. Follow your link or request a new one.', buttons([[['Get new link','request_verification']]]));
-      try {
-        const url = await this.makeLink(user, name, 'verification');
-        return this.send(chat, 'Complete verification, then return to the bot.', { inline_keyboard: [[{ text: 'Verify', url }],[{ text: 'Check verification', callback_data: 'check_verification' }]] });
-      } catch { return this.send(chat, 'Verification is currently unavailable. Please try later.', null); }
-    }
-    if (action === 'check_verification') return this.send(chat, 'Verification is active for up to 24 hours.');
+    const pendingPlay = replayToken || (/^[a-f0-9]{16,64}$/.test(String(update.__playToken || '')) ? update.__playToken : '');
     if (replayToken) {
       const entry = (await this.store.snapshot()).playLinks?.[replayToken];
       if (!entry || entry.expires_at <= this.clock() || !entry.video_id) return this.send(chat, 'This video link is invalid or the video was removed.', null);
       update = { ...update, __playVideo: entry.video_id };
     }
     if (action === 'check_membership' || action === 'start_verified') action = 'start';
-    const state = await this.store.snapshot();
+    let state = await this.store.snapshot();
+    if (!update.__playVideo && ['check_verification', 'request_verification', 'verify'].includes(action)) {
+      const access = this.playAccessState(state, user);
+      if (access.allowed && access.mode === 'pass') {
+        const expires = new Date(access.pass_expires_at).toISOString();
+        return this.send(chat, `Verification is active. You have ${access.remaining} video(s) left in this pass, valid until ${expires}.`);
+      }
+      if (access.allowed && access.mode === 'free') return this.send(chat, `You still have ${access.remaining} free demo video(s). Open a video link from a media channel to watch.`);
+      return this.sendVerificationPrompt(chat, user, name, access, '');
+    }
     // Direct play link from a media channel post: deliver this specific video in private chat.
     if (update.__playVideo) {
       const videoId = update.__playVideo;
+      state = await this.store.snapshot();
       if (!state.videos.includes(videoId)) return this.send(chat, 'This video is no longer available.', null);
+      const access = this.playAccessState(state, user);
+      if (!access.allowed) return this.sendVerificationPrompt(chat, user, name, access, pendingPlay);
       const rateKey = `play_${user}`, last = state.rates[rateKey];
       if (last && this.clock() - last < 2000) return this.send(chat, 'Please wait a moment before opening another video link.');
       await this.store.transaction(s => { s.rates[rateKey] = this.clock(); });
@@ -564,11 +620,25 @@ export class App {
         const today = new Date(this.clock()).toISOString().slice(0, 10);
         s.dailyVideos[today] = Number(s.dailyVideos[today] || 0) + 1;
         if (result?.message_id) s.queue.push({ id: token(), chat_id: chat, message_id: result.message_id, delete_time: this.clock() + 15 * 60000, type: 'video', attempts: 0 });
+        if (!s.playAccess) s.playAccess = {};
+        const a = s.playAccess[user] || { free_used: 0, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
+        if (access.mode === 'free') a.free_used = Math.min(FREE_DEMO_VIDEOS, Number(a.free_used || 0) + 1);
+        else if (access.mode === 'pass') a.pass_used = Number(a.pass_used || 0) + 1;
+        s.playAccess[user] = a;
       });
       return this.send(chat, 'Your video is ready.');
     }
     switch (action) {
-      case 'start': return this.send(chat, `Welcome, ${name}! Open a video link from a media channel to watch it here.`);
+      case 'start': {
+        const access = this.playAccessState(state, user);
+        if (access.allowed && access.mode === 'pass') {
+          return this.send(chat, `Welcome, ${name}! Your pass is active: ${access.remaining} video(s) remaining. Open a video link from a media channel to watch it here.`);
+        }
+        if (access.allowed && access.mode === 'free') {
+          return this.send(chat, `Welcome, ${name}! You have ${access.remaining} free demo video(s). Open a video link from a media channel to watch it here.`);
+        }
+        return this.sendVerificationPrompt(chat, user, name, access, '');
+      }
       case 'help': return this.send(chat, 'Open a video link from a media channel to watch it here. Use /support for help.');
       default: return this.send(chat, 'Open a video link from a media channel to watch it here.');
     }
