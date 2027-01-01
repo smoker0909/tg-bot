@@ -5,7 +5,7 @@ export async function runJobs(app) {
   await app.processQueue();
   const now = app.clock(), date = new Date(now).toISOString().slice(0, 10);
   await app.store.transaction(s => {
-    for (const group of ['verification','premium']) for (const [id, v] of Object.entries(s[group])) if (v.expires_at <= now) delete s[group][id];
+    for (const group of ['verification','premium']) for (const [id, v] of Object.entries(s[group])) if (v.expires_at <= now || (group === 'verification' && v.used_at)) delete s[group][id];
     for (const [key, time] of Object.entries(s.rates)) if (time < now - 86400000) delete s.rates[key];
     for (const [user, link] of Object.entries(s.supportLinks)) if (link.expires_at <= now) delete s.supportLinks[user];
     const wallNow = Date.now();
