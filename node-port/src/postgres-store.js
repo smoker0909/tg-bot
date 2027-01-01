@@ -27,6 +27,12 @@ export class PostgresStore {
     const row = result.rows[0];
     return row ? { mime: row.mime, data: row.data } : null;
   }
+  async deleteUploadBlobs(ids = []) {
+    await this.pool.query(
+      "DELETE FROM thumb_blobs WHERE mime IN ('application/octet-stream', 'application/json') AND (id = ANY($1::text[]) OR created_at < now() - interval '1 day')",
+      [ids]
+    );
+  }
   async snapshot() {
     const result = await this.pool.query('SELECT data FROM bot_state WHERE id = 1');
     if (!result.rows[0]) throw new Error('Bot state missing');

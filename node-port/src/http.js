@@ -5,6 +5,7 @@ import { legacyStats, readActions, writeActions, readAdminAction, performAdminAc
 import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
 import { renderTextThumbnail } from './thumbnails.js';
+import { handleVideoUpload, VIDEO_CHUNK_BODY_LIMIT } from './video-upload.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 class RequestError extends Error {
@@ -65,7 +66,7 @@ export function createServer(app, config) {
       const thumbMatch = /^\/thumb\/([a-f0-9]{16,64})$/.exec(url.pathname);
       if (thumbMatch && req.method === 'GET') {
         const blob = await app.store.getBlob(thumbMatch[1]).catch(() => null);
-        if (!blob) return json(res, 404, { error: 'Not found' });
+        if (!blob || !['image/png', 'image/jpeg', 'image/webp'].includes(blob.mime)) return json(res, 404, { error: 'Not found' });
         res.setHeader('cache-control', 'public, max-age=31536000, immutable');
         res.setHeader('content-type', blob.mime);
         res.setHeader('content-length', String(blob.data.length));
@@ -196,8 +197,23 @@ export function createServer(app, config) {
         // New JSON API endpoints (POST actions)
         if (req.method === 'POST') {
           const action = url.pathname.slice('/admin/'.length);
-          const b = await readBody(req, action === 'thumb-upload' ? 450000 : 65536);
+          const limit = action === 'upload-video-chunk' ? VIDEO_CHUNK_BODY_LIMIT : action === 'thumb-upload' ? 450000 : 65536;
+          const b = await readBody(req, limit);
           if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
+          if (action === 'upload-video' || action === 'upload-video-chunk') {
+            const result = await handleVideoUpload(app, action, b, cookie);
+            return json(res, result.success ? 200 : 400, result);
+          }
+          if (action === 'set-video-thumbnail') {
+            const id = b.video_id;
+            const thumb = typeof b.thumb === 'string' ? b.thumb.trim().slice(0, 1024) : '';
+            const updated = thumb && await app.store.transaction(s => {
+              if (!s.videos.includes(id)) return false;
+              s.videoMeta[id] = { ...s.videoMeta[id], thumb };
+              return true;
+            });
+            return updated ? json(res, 200, { success: true }) : json(res, 400, { error: 'Video or thumbnail not found' });
+          }
           if (action === 'thumb-upload' || action === 'thumb-text') {
             const base = String(config.baseUrl || '').replace(/\/+$/, '');
             let mime = '', data = null;
@@ -254,7 +270,7 @@ export function createServer(app, config) {
             const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post'] });
             return json(res, 200, result);
           }
-          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'add-video': 'add_video', 'post-video': 'post_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel' };
+          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'post-video': 'post_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel' };
           if (!Object.hasOwn(actions, action)) return json(res, 404, { error: 'Unknown action' });
           const result = await performAdminAction(app, actions[action], b);
           return json(res, result.success ? 200 : 400, result);

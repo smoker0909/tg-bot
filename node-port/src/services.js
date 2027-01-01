@@ -10,10 +10,11 @@ export const escapeHtml = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&
 
 export class Telegram {
   constructor(botToken, fetcher = fetch) { this.token = botToken; this.fetch = fetcher; }
-  async call(method, params = {}) {
+  async call(method, params = {}, timeout = 15000) {
+    const multipart = params instanceof FormData;
     const response = await this.fetch(`https://api.telegram.org/bot${this.token}/${method}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(params), signal: AbortSignal.timeout(15000)
+      method: 'POST', headers: multipart ? undefined : { 'content-type': 'application/json' },
+      body: multipart ? params : JSON.stringify(params), signal: AbortSignal.timeout(timeout)
     });
     const body = await response.json();
     if (!response.ok || !body.ok) throw new Error(`Telegram ${method} failed: ${body.description || response.status}`);

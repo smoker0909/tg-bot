@@ -93,5 +93,19 @@ export class Store {
       return { mime: parsed.mime, data: Buffer.from(parsed.data, 'base64') };
     } catch { return null; }
   }
+  async deleteUploadBlobs(ids = []) {
+    const dir = path.join(this.dir, 'blobs');
+    const files = await fs.readdir(dir).catch(e => { if (e.code === 'ENOENT') return []; throw e; });
+    const selected = new Set(ids);
+    for (const file of files) {
+      if (!/^[a-f0-9]{16,64}\.json$/.test(file)) continue;
+      const id = file.slice(0, -5), fullPath = path.join(dir, file);
+      try {
+        if (!selected.has(id) && Date.now() - (await fs.stat(fullPath)).mtimeMs < 86400000) continue;
+        const blob = await this.getBlob(id);
+        if (blob?.mime === 'application/octet-stream' || blob?.mime === 'application/json') await fs.unlink(fullPath);
+      } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    }
+  }
   async snapshot() { await this.chain; return structuredClone(this.state); }
 }
