@@ -308,7 +308,7 @@ async function loadDashboard(){
   $('#app').innerHTML =
     '<div class="stats-grid" id="statsGrid">' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Total Videos</span><div class="stat-icon blue">🎬</div></div><div class="stat-value">'+stats.total_videos+'</div></article>' +
-      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Active Users</span><div class="stat-icon green">👥</div></div><div class="stat-value">'+stats.total_users+'</div></article>' +
+      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Total Users</span><div class="stat-icon green">👥</div></div><div class="stat-value">'+stats.total_users+'</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Avg Completion</span><div class="stat-icon orange">📈</div></div><div class="stat-value">'+stats.average_progress+'%</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Videos Today</span><div class="stat-icon purple">📊</div></div><div class="stat-value">'+todayVideos+'</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Pending Deletions</span><div class="stat-icon orange">⏳</div></div><div class="stat-value">'+pendingDel+'</div></article>' +
@@ -491,15 +491,54 @@ async function loadVideos(){
   };
 }
 
+function userStatusInfo(u){
+  if(u.status === 'pass') return { badge:'badge-success', label:'Pass active', detail:u.pass_remaining+' of '+u.pass_limit+' videos left · expires '+formatDate(u.pass_expires_at) };
+  if(u.status === 'free') return { badge:'badge-info', label:'Free demo', detail:u.free_remaining+' of '+u.free_limit+' free videos left' };
+  if(u.status === 'pass_expired') return { badge:'badge-warning', label:'Verification needed', detail:'3-hour pass expired · '+u.pass_used+' / '+u.pass_limit+' used' };
+  if(u.status === 'pass_complete') return { badge:'badge-warning', label:'Verification needed', detail:u.pass_limit+' videos completed in this pass' };
+  return { badge:'badge-warning', label:'Verification needed', detail:'Free demo finished · '+u.free_used+' / '+u.free_limit+' used' };
+}
+
 async function loadUsers(){
   const data = await api('users?page='+currentPage+'&limit='+pageSize);
   if(!data) return;
   const users = data.users || [];
-  const rows = users.map(u => '<tr><td>'+escapeHtml(u.id)+'</td><td><span class="badge badge-neutral">'+u.progress+' / '+u.total_videos+'</span></td><td><div style="display:flex;align-items:center;gap:.5rem"><div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:'+u.percentage+'%;height:100%;background:var(--accent);border-radius:3px;transition:width .3s ease"></div></div><span style="font-weight:600;min-width:40px">'+u.percentage+'%</span></div></td><td>'+u.requests+'</td><td><button class="icon-btn danger" data-reset="'+escapeHtml(u.id)+'" title="Reset progress" aria-label="Reset user progress"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-9 9z"/><path d="M3 9v6h6"/></svg></button></td></tr>').join('');
+  const sm = data.summary || {};
+  let subtitle = (data.total||0)+' known user'+((data.total||0)===1?'':'s');
+  if(sm.pass) subtitle += ' · '+sm.pass+' active pass'+(sm.pass===1?'':'es');
+  const needVerify = (sm.free_exhausted||0)+(sm.pass_complete||0)+(sm.pass_expired||0);
+  if(needVerify) subtitle += ' · '+needVerify+' need verification';
+  if(sm.members) subtitle += ' · '+sm.members+' member'+(sm.members===1?'':'s');
+  const rows = users.map(u => {
+    const info = userStatusInfo(u);
+    const name = u.name ? escapeHtml(u.name) : 'Telegram user';
+    const username = u.username ? '<span style="font-size:.75rem;color:var(--muted)">@'+escapeHtml(u.username)+'</span>' : '';
+    const member = u.membership_ok === true
+      ? '<span class="badge badge-success">Member</span>'
+      : u.membership_ok === false
+        ? '<span class="badge badge-danger">Not joined</span>'
+        : '<span class="badge badge-neutral">Unknown</span>';
+    const memberDetail = u.membership_checked_at ? '<div class="card-subtitle">Checked '+formatRelative(u.membership_checked_at)+'</div>' : '';
+    const progress = u.has_progress
+      ? '<span class="badge badge-neutral">'+u.progress+' / '+u.total_videos+'</span><div style="display:flex;align-items:center;gap:.5rem;margin-top:.35rem"><div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:'+u.percentage+'%;height:100%;background:var(--accent);border-radius:3px;transition:width .3s ease"></div></div><span style="font-weight:600;min-width:40px">'+u.percentage+'%</span></div>'
+      : '<span style="color:var(--muted)">—</span>';
+    const reset = u.has_progress
+      ? '<button class="icon-btn danger" data-reset="'+escapeHtml(u.id)+'" title="Reset progress" aria-label="Reset user progress"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-9 9z"/><path d="M3 9v6h6"/></svg></button>'
+      : '';
+    return '<tr>' +
+      '<td><div style="display:flex;flex-direction:column;gap:.2rem"><strong>'+name+'</strong>'+username+'<code style="width:fit-content;font-size:.72rem">'+escapeHtml(u.id)+'</code></div></td>' +
+      '<td><span class="badge '+info.badge+'">'+info.label+'</span><div class="card-subtitle">'+escapeHtml(info.detail)+'</div></td>' +
+      '<td><strong>'+Number(u.requests||0)+'</strong></td>' +
+      '<td>'+progress+'</td>' +
+      '<td>'+member+memberDetail+'</td>' +
+      '<td>'+(u.last_seen ? formatRelative(u.last_seen) : '—')+'</td>' +
+      '<td>'+reset+'</td>' +
+      '</tr>';
+  }).join('');
   $('#app').innerHTML =
-    '<div class="card"><div class="card-header"><div><h2 class="card-title">Users</h2><p class="card-subtitle">'+(data.total||0)+' users with saved progress</p></div></div>' +
+    '<div class="card"><div class="card-header"><div><h2 class="card-title">Users</h2><p class="card-subtitle">'+escapeHtml(subtitle)+'</p></div></div>' +
     '<div class="card-body" style="padding:0">'+
-    (rows ? '<div class="data-table-container"><table><thead><tr><th>User ID</th><th>Progress</th><th>Completion</th><th>Requests</th><th style="width:60px"></th></tr></thead><tbody id="usersTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">👥</div><h3 style="margin:0 0 .5rem">No users yet</h3><p style="margin:0;color:var(--muted)">Users appear here after they start the bot and save progress.</p></div>')+
+    (rows ? '<div class="data-table-container"><table style="min-width:980px"><thead><tr><th>User</th><th>Access / Quota</th><th>Delivered</th><th>Progress</th><th>Membership</th><th>Last Seen</th><th style="width:60px"></th></tr></thead><tbody id="usersTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">👥</div><h3 style="margin:0 0 .5rem">No users yet</h3><p style="margin:0;color:var(--muted)">Users appear here after they message the bot or open a video link.</p></div>')+
     '</div></div>';
   const pag = renderPagination(data.total||0, loadUsers);
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
