@@ -355,7 +355,8 @@ export class App {
     if (action === 'support' || action === 'support_ticket') {
       if (String(chat) !== user) return this.send(chat, 'Open a private chat with the bot to request support.', null);
       if (this.config.supportMiniAppName) {
-        const url = `https://t.me/${this.config.botUsername}/${this.config.supportMiniAppName}`;
+        const appLink = this.config.supportMiniAppName === 'main' ? '?startapp=support' : `/${this.config.supportMiniAppName}`;
+        const url = `https://t.me/${this.config.botUsername}${appLink}`;
         return this.send(chat, 'Open Support inside Telegram:', { inline_keyboard: [[{ text: 'Open support', url }]] });
       }
       const link = token();
