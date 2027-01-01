@@ -127,6 +127,6 @@ test('webhook setup uses only the injected mocked Telegram adapter', async () =>
   const calls = [];
   const telegram = { call: async (method, args) => { calls.push({method,args}); return true; } };
   assert.equal(await registerWebhook(telegram, config), true);
-  assert.deepEqual(calls, [{method:'setWebhook',args:{url:'https://bot.example.test/webhook',secret_token:config.webhookSecret,allowed_updates:['message','callback_query','channel_post','my_chat_member','chat_member']}}]);
+  assert.deepEqual(calls, [{method:'setWebhook',args:{url:'https://bot.example.test/webhook',secret_token:config.webhookSecret,allowed_updates:['message','callback_query','channel_post','my_chat_member','chat_member','chat_join_request']}}]);
   await assert.rejects(registerWebhook({call:async () => { throw Error('offline'); }}, config), /offline/);
 });
