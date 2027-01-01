@@ -354,6 +354,10 @@ export class App {
     }
     if (action === 'support' || action === 'support_ticket') {
       if (String(chat) !== user) return this.send(chat, 'Open a private chat with the bot to request support.', null);
+      if (this.config.supportMiniAppName) {
+        const url = `https://t.me/${this.config.botUsername}/${this.config.supportMiniAppName}`;
+        return this.send(chat, 'Open Support inside Telegram:', { inline_keyboard: [[{ text: 'Open support', url }]] });
+      }
       const link = token();
       await this.store.transaction(s => { s.supportLinks[user] = { token: link, expires_at: this.clock() + 30 * 60000 }; });
       const url = new URL('/support', this.config.baseUrl); url.searchParams.set('user_id', user); url.searchParams.set('link', link); url.searchParams.set('name', name);
@@ -410,14 +414,19 @@ export class App {
       default: return this.send(chat, 'Open a video link from a media channel to watch it here.');
     }
   }
-  async createReply(ticketId, text, actor) {
+  async createReply(ticketId, text, actor, requestId) {
     if (typeof text !== 'string' || !text.trim() || text.trim().length > 3500) throw new Error('Invalid reply text');
     const id = token();
-    await this.store.transaction(s => {
+    const previous = await this.store.transaction(s => {
       const ticket = s.tickets.find(t => t.ticket_id === ticketId);
       if (!ticket || !ticket.verified_telegram_id) throw new Error('Ticket does not have a verified Telegram recipient');
-      (ticket.replies ||= []).push({ id, text: text.trim(), actor, created_at: new Date(this.clock()).toISOString(), status: 'pending', attempts: 0 });
+      const replies = ticket.replies ||= [];
+      const prior = requestId && replies.find(reply => reply.request_id === requestId && reply.actor === actor);
+      if (prior) return prior.status;
+      replies.push({ id, text: text.trim(), actor, request_id: requestId, created_at: new Date(this.clock()).toISOString(), status: 'pending', attempts: 0 });
+      return null;
     });
+    if (previous) return previous;
     return this.deliverReply(ticketId, id);
   }
   async deliverTicketNotification(ticketId, kind) {
