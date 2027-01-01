@@ -475,7 +475,7 @@ test('admin users API shows tracked user identity, membership, quota status and 
   assert.equal(data.summary.free_exhausted, 0);
 });
 
-test('leaving the bot or a required channel deletes stored user data', async t => {
+test('leaving the bot or a required channel deletes stored user data after 24 hours', async t => {
   const f = await fixture(t);
   const seedUser = id => ({
     name: `User ${id}`, username: `user_${id}`, first_seen: '2026-01-01T00:00:00.000Z',
@@ -505,27 +505,62 @@ test('leaving the bot or a required channel deletes stored user data', async t =
     );
     s.broadcasts.push({ id: 'B1', recipients: [{ user: '1', status: 'sent' }, { user: '2', status: 'sent' }] });
   });
-
-  // Leaving an unrelated channel does not delete anything.
-  await f.app.handleUpdate({ update_id: 1, chat_member: {
-    chat: { id: -100999, type: 'channel' },
+  let updateId = 0;
+  const channelEvent = (chatId, status) => ({ update_id: ++updateId, chat_member: {
+    chat: { id: chatId, type: 'channel' },
     old_chat_member: { user: { id: 1, is_bot: false }, status: 'member' },
-    new_chat_member: { user: { id: 1, is_bot: false }, status: 'left' }
+    new_chat_member: { user: { id: 1, is_bot: false }, status }
   } });
-  assert.ok((await f.store.snapshot()).users['1']);
+  const blockBot = () => ({ update_id: ++updateId, my_chat_member: {
+    chat: { id: 2, type: 'private' }, from: { id: 2 },
+    old_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'member' },
+    new_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'kicked' }
+  } });
 
-  // Leaving a required channel deletes that user's data only.
-  await f.app.handleUpdate({ update_id: 2, chat_member: {
-    chat: { id: -100555, type: 'channel' },
-    old_chat_member: { user: { id: 1, is_bot: false }, status: 'member' },
-    new_chat_member: { user: { id: 1, is_bot: false }, status: 'left' }
-  } });
+  // Leaving an unrelated channel does not schedule deletion.
+  await f.app.handleUpdate(channelEvent(-100999, 'left'));
   let s = await f.store.snapshot();
+  assert.deepEqual(s.deletions, {});
+  assert.ok(s.users['1']);
+
+  // Leaving a required channel schedules deletion but keeps data during the 24-hour grace period.
+  const firstLeave = f.app.clock();
+  await f.app.handleUpdate(channelEvent(-100555, 'left'));
+  s = await f.store.snapshot();
+  assert.equal(s.deletions['1']['channel:-100555'], firstLeave);
+  assert.equal(s.users['1'].name, 'User 1');
+  assert.equal(s.progress['1'], 1);
+  assert.equal(s.playAccess['1'].free_used, 3);
+  assert.ok(s.tickets.some(ticket => ticket.ticket_id === 'T1'));
+  f.advance(23 * 60 * 60 * 1000);
+  await f.store.transaction(st => { st.rates['play_2'] = f.app.clock(); });
+  await runJobs(f.app);
+  s = await f.store.snapshot();
+  assert.equal(s.users['1'].name, 'User 1');
+  assert.equal(s.playAccess['1'].free_used, 3);
+  assert.equal(s.deletions['1']['channel:-100555'], firstLeave);
+  assert.equal(s.rates['play_2'], f.app.clock());
+
+  // Rejoining the required channel within 24 hours cancels deletion and preserves progress/quota.
+  await f.app.handleUpdate(channelEvent(-100555, 'member'));
+  s = await f.store.snapshot();
+  assert.equal(s.deletions['1'], undefined);
+  assert.equal(s.progress['1'], 1);
+  assert.equal(s.playAccess['1'].free_used, 3);
+
+  // Leaving again starts a new 24-hour timer; once it elapses only that user's data is deleted.
+  await f.store.transaction(st => { st.rates['play_1'] = f.app.clock(); st.rates['play_2'] = f.app.clock(); });
+  const secondLeave = f.app.clock();
+  await f.app.handleUpdate(channelEvent(-100555, 'left'));
+  f.advance(24 * 60 * 60 * 1000);
+  await runJobs(f.app);
+  s = await f.store.snapshot();
+  assert.equal(s.deletions['1'], undefined);
   for (const group of ['users', 'progress', 'requests', 'playAccess', 'verification', 'premium', 'supportLinks', 'pending']) {
     assert.equal(s[group]['1'], undefined, `${group} should be deleted`);
   }
   assert.equal(s.rates['play_1'], undefined);
-  assert.equal(s.rates['play_2'], 2);
+  assert.equal(s.rates['play_2'], secondLeave);
   assert.deepEqual(s.queue.map(q => q.id), ['q2']);
   assert.deepEqual(s.tickets.map(t => t.ticket_id), ['T2']);
   assert.deepEqual(s.broadcasts[0].recipients.map(r => r.user), ['2']);
@@ -533,14 +568,15 @@ test('leaving the bot or a required channel deletes stored user data', async t =
   assert.equal(s.progress['2'], 0);
   assert.equal(s.playAccess['2'].free_used, 1);
 
-  // Blocking the bot deletes the remaining user's data.
-  await f.app.handleUpdate({ update_id: 3, my_chat_member: {
-    chat: { id: 2, type: 'private' },
-    from: { id: 2 },
-    old_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'member' },
-    new_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'kicked' }
-  } });
+  // Blocking the bot also starts a 24-hour timer and then deletes the remaining user's data.
+  await f.app.handleUpdate(blockBot());
   s = await f.store.snapshot();
+  assert.equal(s.users['2'].name, 'User 2');
+  assert.ok(Number.isFinite(s.deletions['2'].bot));
+  f.advance(24 * 60 * 60 * 1000);
+  await runJobs(f.app);
+  s = await f.store.snapshot();
+  assert.equal(s.deletions['2'], undefined);
   for (const group of ['users', 'progress', 'requests', 'playAccess', 'verification', 'supportLinks']) {
     assert.equal(s[group]['2'], undefined, `${group} should be deleted`);
   }
@@ -548,6 +584,118 @@ test('leaving the bot or a required channel deletes stored user data', async t =
   assert.equal(s.queue.length, 0);
   assert.equal(s.tickets.length, 0);
   assert.equal(s.broadcasts[0].recipients.length, 0);
+});
+
+test('bot interaction resolves pending deletion only when membership is satisfied', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.membershipChannels = [{ id: '-100555', title: 'Members', join_url: 'https://t.me/members', active: true }];
+    s.users['1'] = { name: 'User 1', first_seen: '2026-01-01T00:00:00.000Z', last_seen: '2026-01-01T00:00:00.000Z' };
+    s.progress['1'] = 1;
+    s.playAccess['1'] = { free_used: 3, pass_started_at: 0, pass_expires_at: 0, pass_used: 0, passes: 0 };
+  });
+  let membershipStatus = 'member';
+  const originalCall = f.app.telegram.call;
+  f.app.telegram.call = async (method, args) => {
+    if (method === 'getChatMember') { f.calls.push({ method, args }); return { status: membershipStatus }; }
+    return originalCall(method, args);
+  };
+  let updateId = 5000;
+  const nextUpdate = text => {
+    f.advance(1000);
+    return f.app.handleUpdate({ update_id: ++updateId, message: { chat: { id: 1 }, from: { id: 1, first_name: 'User' }, text } });
+  };
+
+  // Blocking schedules deletion; returning to the bot with membership intact cancels it.
+  await f.app.handleUpdate({ update_id: ++updateId, my_chat_member: {
+    chat: { id: 1, type: 'private' }, from: { id: 1 },
+    old_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'member' },
+    new_chat_member: { user: { id: 9144702406, is_bot: true }, status: 'kicked' }
+  } });
+  let s = await f.store.snapshot();
+  assert.ok(Number.isFinite(s.deletions['1'].bot));
+  await nextUpdate('/start');
+  s = await f.store.snapshot();
+  assert.equal(s.deletions['1'], undefined);
+  assert.equal(s.progress['1'], 1);
+  assert.equal(s.playAccess['1'].free_used, 3);
+
+  // Leaving a channel stays pending after a bot message while still not a member.
+  await f.app.handleUpdate({ update_id: ++updateId, chat_member: {
+    chat: { id: -100555, type: 'channel' },
+    old_chat_member: { user: { id: 1, is_bot: false }, status: 'member' },
+    new_chat_member: { user: { id: 1, is_bot: false }, status: 'left' }
+  } });
+  membershipStatus = 'left';
+  await nextUpdate('/start');
+  s = await f.store.snapshot();
+  assert.ok(Number.isFinite(s.deletions['1']['channel:-100555']));
+  assert.equal(s.progress['1'], 1);
+  assert.equal(s.playAccess['1'].free_used, 3);
+
+  // Once membership is restored, the next update clears the pending deletion without resetting data.
+  membershipStatus = 'member';
+  await nextUpdate('/start');
+  s = await f.store.snapshot();
+  assert.equal(s.deletions['1'], undefined);
+  assert.equal(s.progress['1'], 1);
+  assert.equal(s.playAccess['1'].free_used, 3);
+});
+
+test('quick rejoin keeps free demo quota; deletion after 24 hours starts fresh', async t => {
+  const f = await fixture(t);
+  const tokens = Array.from({ length: 4 }, (_, i) => (i + 1).toString(16).padStart(32, '0'));
+  await f.store.transaction(s => {
+    s.videos = tokens.map((_, i) => `video-${i}`);
+    tokens.forEach((token, i) => { s.playLinks[token] = { video_id: `video-${i}`, channel_id: '-1001', expires_at: 1800000000000 }; });
+    s.membershipChannels = [{ id: '-100555', title: 'Members', join_url: 'https://t.me/members', active: true }];
+  });
+  let updateId = 0;
+  const play = async i => {
+    f.advance(3000);
+    await f.app.handleUpdate({
+      update_id: ++updateId,
+      message: { chat: { id: 1 }, from: { id: 1, first_name: 'Alice', username: 'alice_u' }, text: `/start play_${tokens[i]}` }
+    });
+  };
+  const sentVideos = () => f.calls.filter(c => c.method === 'sendVideo').length;
+  const membershipEvent = status => ({ update_id: ++updateId, chat_member: {
+    chat: { id: -100555, type: 'channel' },
+    old_chat_member: { user: { id: 1, is_bot: false }, status: 'member' },
+    new_chat_member: { user: { id: 1, is_bot: false }, status }
+  } });
+
+  for (let i = 0; i < 3; i++) await play(i);
+  assert.equal(sentVideos(), 3);
+  await play(3);
+  assert.equal(sentVideos(), 3);
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 3);
+
+  // Leave and rejoin within 24 hours: data is retained, so no new free demo is granted.
+  await f.app.handleUpdate(membershipEvent('left'));
+  assert.ok((await f.store.snapshot()).deletions['1']['channel:-100555']);
+  f.advance(23 * 60 * 60 * 1000);
+  await runJobs(f.app);
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 3);
+  await f.app.handleUpdate(membershipEvent('member'));
+  let s = await f.store.snapshot();
+  assert.equal(s.deletions['1'], undefined);
+  assert.equal(s.playAccess['1'].free_used, 3);
+  await play(3);
+  assert.equal(sentVideos(), 3);
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 3);
+
+  // Staying away for 24 hours deletes the old data; the next use starts with a fresh free demo.
+  await f.app.handleUpdate(membershipEvent('left'));
+  f.advance(24 * 60 * 60 * 1000);
+  await runJobs(f.app);
+  s = await f.store.snapshot();
+  assert.equal(s.users['1'], undefined);
+  assert.equal(s.playAccess['1'], undefined);
+  assert.equal(s.deletions['1'], undefined);
+  await play(3);
+  assert.equal(sentVideos(), 4);
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 1);
 });
 
 function miniInitData(botToken, userId, authDate) {
