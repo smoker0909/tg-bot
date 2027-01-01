@@ -110,6 +110,83 @@ test('channel posts hide play links behind a Get Video button', async t => {
   assert.match(edit.args.reply_markup.inline_keyboard[0][0].url, /^https:\/\/t\.me\/example_bot\?start=play_/);
 });
 
+test('editing a video thumbnail updates existing channel posts and replaces text-only posts', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.videos = ['video-one'];
+    s.channels = [{ id: '-1001', title: 'Media' }];
+    s.videoMeta['video-one'] = { caption: 'Watch this', thumb: 'old-thumb' };
+    s.channelPosts['-1001'] = [
+      { id: 'photo-post', video_id: 'video-one', message_id: 101, link: 'https://t.me/example_bot?start=play_' + 'a'.repeat(32), token: 'a'.repeat(32), posted_at: new Date().toISOString() },
+      { id: 'text-post', video_id: 'video-one', message_id: 102, link: 'https://t.me/example_bot?start=play_' + 'b'.repeat(32), token: 'b'.repeat(32), posted_at: new Date().toISOString() }
+    ];
+  });
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'editMessageMedia') {
+      if (args.message_id === 102) throw Error('Telegram editMessageMedia failed: Bad Request: there is no media in the message to edit');
+      return { message_id: args.message_id };
+    }
+    if (method === 'sendPhoto') return { message_id: 202 };
+    if (method === 'deleteMessage') return true;
+    return { message_id: f.calls.length };
+  };
+  const result = await f.app.updateVideoThumbnail('video-one', 'https://example.invalid/thumb/new');
+  assert.equal(result.updated, 1);
+  assert.equal(result.reposted, 1);
+  assert.equal(result.failed, 0);
+  const mediaEdit = f.calls.find(c => c.method === 'editMessageMedia' && c.args.message_id === 101);
+  assert.equal(mediaEdit.args.media.type, 'photo');
+  assert.equal(mediaEdit.args.media.media, 'https://example.invalid/thumb/new');
+  assert.equal(mediaEdit.args.media.caption, 'Watch this');
+  assert.match(mediaEdit.args.reply_markup.inline_keyboard[0][0].url, /^https:\/\/t\.me\/example_bot\?start=play_/);
+  const repost = f.calls.find(c => c.method === 'sendPhoto');
+  assert.equal(repost.args.chat_id, '-1001');
+  assert.equal(repost.args.photo, 'https://example.invalid/thumb/new');
+  assert.match(repost.args.reply_markup.inline_keyboard[0][0].text, /Get Video/);
+  const del = f.calls.find(c => c.method === 'deleteMessage');
+  assert.equal(del.args.message_id, 102);
+  const s = await f.store.snapshot();
+  assert.equal(s.videoMeta['video-one'].thumb, 'https://example.invalid/thumb/new');
+  assert.equal(s.channelPosts['-1001'][0].message_id, 101);
+  assert.equal(s.channelPosts['-1001'][1].message_id, 202);
+  assert.equal(s.channelPosts['-1001'][1].token, 'b'.repeat(32));
+  assert.equal(await f.app.updateVideoThumbnail('missing-video', 'https://example.invalid/thumb/new'), null);
+});
+
+test('admin thumbnail endpoint syncs channel posts and persists metadata', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.videos = ['video-one'];
+    s.channels = [{ id: '-1001', title: 'Media' }];
+    s.videoMeta['video-one'] = { caption: 'Watch this', thumb: 'old-thumb' };
+    s.channelPosts['-1001'] = [{ id: 'post-one', video_id: 'video-one', message_id: 101, link: 'https://t.me/example_bot?start=play_' + 'a'.repeat(32), token: 'a'.repeat(32), posted_at: new Date().toISOString() }];
+  });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  let r = await fetch(base + '/admin/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: f.config.adminUsername, password: f.config.adminPassword }) });
+  const cookie = r.headers.get('set-cookie').split(';')[0];
+  r = await fetch(base + '/admin', { headers: { cookie } });
+  const csrf = /const csrf = "([^"]+)"/.exec(await r.text())[1];
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'editMessageMedia') return { message_id: args.message_id };
+    return { message_id: f.calls.length };
+  };
+  r = await fetch(base + '/admin/set-video-thumbnail', { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-csrf-token': csrf }, body: JSON.stringify({ video_id: 'video-one', thumb: 'https://example.invalid/thumb.png' }) });
+  assert.equal(r.status, 200);
+  const data = await r.json();
+  assert.equal(data.success, true);
+  assert.equal(data.posts.updated, 1);
+  const edit = f.calls.find(c => c.method === 'editMessageMedia');
+  assert.equal(edit.args.chat_id, '-1001');
+  assert.equal(edit.args.message_id, 101);
+  assert.equal(edit.args.media.media, 'https://example.invalid/thumb.png');
+  assert.equal((await f.store.snapshot()).videoMeta['video-one'].thumb, 'https://example.invalid/thumb.png');
+});
+
 test('failed delivery does not advance; deletion failures remain queued for retry', async t => {
   const f = await fixture(t);
   await f.store.transaction(s => { s.videos = ['file']; s.verification['1'] = { verified: true, expires_at: 1800000000000 }; });
