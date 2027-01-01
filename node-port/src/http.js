@@ -4,20 +4,21 @@ import { videoHealth } from './video-health.js';
 import { legacyStats, readActions, writeActions, readAdminAction, performAdminAction } from './admin-actions.js';
 import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
+import { renderTextThumbnail } from './thumbnails.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 class RequestError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
-const readBody = async req => {
+const readBody = async (req, limit = 65536) => {
   let size = 0, chunks = [];
-  if (Number(req.headers['content-length']) > 65536) throw new RequestError(413, 'Request too large');
+  if (Number(req.headers['content-length']) > limit) throw new RequestError(413, 'Request too large');
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body !== 'object' || Array.isArray(req.body) || Buffer.isBuffer(req.body)) throw new RequestError(400, 'Expected a parsed object');
-    if (Buffer.byteLength(JSON.stringify(req.body)) > 65536) throw new RequestError(413, 'Request too large');
+    if (Buffer.byteLength(JSON.stringify(req.body)) > limit) throw new RequestError(413, 'Request too large');
     return req.body;
   }
-  for await (const chunk of req) { size += chunk.length; if (size > 65536) throw new RequestError(413, 'Request too large'); chunks.push(chunk); }
+  for await (const chunk of req) { size += chunk.length; if (size > limit) throw new RequestError(413, 'Request too large'); chunks.push(chunk); }
   const buffer = Buffer.concat(chunks), type = req.headers['content-type'] || '';
   if (type.startsWith('multipart/form-data')) {
     let formData;
@@ -60,6 +61,17 @@ export function createServer(app, config) {
       const validSession = session && session.expires > Date.now() ? session : null;
 
       if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { status: 'ok' });
+
+      const thumbMatch = /^\/thumb\/([a-f0-9]{16,64})$/.exec(url.pathname);
+      if (thumbMatch && req.method === 'GET') {
+        const blob = await app.store.getBlob(thumbMatch[1]).catch(() => null);
+        if (!blob) return json(res, 404, { error: 'Not found' });
+        res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+        res.setHeader('content-type', blob.mime);
+        res.setHeader('content-length', String(blob.data.length));
+        res.writeHead(200);
+        return res.end(blob.data);
+      }
 
       if (url.pathname === '/webhook' && req.method === 'POST') {
         if (!equal(req.headers['x-telegram-bot-api-secret-token'], config.webhookSecret)) return json(res, 403, { error: 'Forbidden' });
@@ -183,9 +195,31 @@ export function createServer(app, config) {
 
         // New JSON API endpoints (POST actions)
         if (req.method === 'POST') {
-          const b = await readBody(req);
-          if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
           const action = url.pathname.slice('/admin/'.length);
+          const b = await readBody(req, action === 'thumb-upload' ? 450000 : 65536);
+          if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
+          if (action === 'thumb-upload' || action === 'thumb-text') {
+            const base = String(config.baseUrl || '').replace(/\/+$/, '');
+            let mime = '', data = null;
+            if (action === 'thumb-text') {
+              const text = typeof b.text === 'string' ? b.text.trim() : '';
+              if (!text || text.length > 120) return json(res, 400, { error: 'Text must be 1–120 characters' });
+              mime = 'image/png'; data = renderTextThumbnail(text);
+            } else {
+              const raw = typeof b.data === 'string' ? b.data : '';
+              const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+              if (!m) return json(res, 400, { error: 'Invalid image data' });
+              mime = m[1]; data = Buffer.from(m[2], 'base64');
+              if (data.length < 100 || data.length > 320000) return json(res, 400, { error: 'Image must be under 320 KB' });
+              const isPng = data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47;
+              const isJpg = data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+              const isWebp = data.slice(0, 4).toString('ascii') === 'RIFF' && data.slice(8, 12).toString('ascii') === 'WEBP';
+              if ((mime === 'image/png' && !isPng) || (mime === 'image/jpeg' && !isJpg) || (mime === 'image/webp' && !isWebp)) return json(res, 400, { error: 'Image content does not match type' });
+            }
+            const id = token().slice(0, 32);
+            await app.store.putBlob(id, mime, data);
+            return json(res, 200, { success: true, url: `${base}/thumb/${id}` });
+          }
           if (action === 'logout') { await app.store.transaction(s => { delete s.adminSessions[cookie]; }); res.setHeader('set-cookie', 'sid=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0'); return redirect(res, '/admin/login'); }
           if (action === 'reply' || action === 'retry-reply') {
             try {
