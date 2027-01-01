@@ -436,7 +436,7 @@ export class App {
       await this.send(chat, 'This video link is invalid or the video was removed.', null);
       return;
     }
-    return this.handleRegularUpdate({ ...update, __playVideo: videoId });
+    return this.handleRegularUpdate({ ...update, __playVideo: videoId, __playToken: rawToken });
   }
   async handleUpdate(update) {
     // Handle channel posts: video ingestion from main or media channels
@@ -491,11 +491,29 @@ export class App {
       }
     }
     let action = cb?.data || (message?.text || '').trim().split(/\s+/)[0].replace(/@[\w]+$/, '').replace(/^\//, '').toLowerCase();
+    let replayToken = '';
+    if (cb && typeof cb.data === 'string') {
+      const replay = /^check_membership:play:([a-f0-9]{16,64})$/.exec(cb.data);
+      if (replay) { action = 'check_membership'; replayToken = replay[1]; }
+    }
     if (action === 'addchannel' && String(chat) === user) {
       if (this.config.adminTelegramId && user !== String(this.config.adminTelegramId)) return this.send(chat, 'Not authorized.', null);
       const rest = (message?.text || '').trim().replace(/^\/addchannel(@\w+)?\s*/i, '');
       if (!rest) return this.send(chat, 'Usage: /addchannel <channel_id> | <optional title>', null);
       return this.completeAddChannel(user, rest);
+    }
+    // Required membership channels gate every user action, including existing and unverified users.
+    let membership;
+    try { membership = await this.checkMembership(user); }
+    catch (e) {
+      await this.log(`Membership check failed for ${user}: ${String(e?.message || e).slice(0, 180)}`, 'error');
+      return this.send(chat, 'Could not check channel membership right now. Please try again in a moment.', null);
+    }
+    if (!membership.ok) {
+      const rows = membership.missing.map(c => [{ text: ('📢 Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
+      const pendingPlay = replayToken || (/^[a-f0-9]{16,64}$/.test(String(update.__playToken || '')) ? update.__playToken : '');
+      rows.push([{ text: '✅ Check membership', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]);
+      return this.send(chat, 'Channel membership is required. Join all required channels below, then tap Check membership.', { inline_keyboard: rows });
     }
     if (action === 'support' || action === 'support_ticket') {
       if (String(chat) !== user) return this.send(chat, 'Open a private chat with the bot to request support.', null);
@@ -517,16 +535,10 @@ export class App {
       } catch { return this.send(chat, 'Verification is currently unavailable. Please try later.', null); }
     }
     if (action === 'check_verification') return this.send(chat, 'Verification is active for up to 24 hours.');
-    let membership;
-    try { membership = await this.checkMembership(user); }
-    catch (e) {
-      await this.log(`Membership check failed for ${user}: ${String(e?.message || e).slice(0, 180)}`, 'error');
-      return this.send(chat, 'Could not check channel membership right now. Please try again in a moment.', null);
-    }
-    if (!membership.ok) {
-      const rows = membership.missing.map(c => [{ text: ('📢 Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
-      rows.push([{ text: '✅ Check membership', callback_data: 'check_membership' }]);
-      return this.send(chat, 'Channel membership is required. Join all required channels below, then tap Check membership.', { inline_keyboard: rows });
+    if (replayToken) {
+      const entry = (await this.store.snapshot()).playLinks?.[replayToken];
+      if (!entry || entry.expires_at <= this.clock() || !entry.video_id) return this.send(chat, 'This video link is invalid or the video was removed.', null);
+      update = { ...update, __playVideo: entry.video_id };
     }
     if (action === 'check_membership' || action === 'start_verified') action = 'start';
     const state = await this.store.snapshot();
