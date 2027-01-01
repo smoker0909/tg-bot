@@ -28,7 +28,7 @@ export function createVercelHandler(app, config, cronSecret) {
         }
         if (req.method === 'POST') {
           if (url.searchParams.get('confirm') !== '1') { res.statusCode = 400; return res.end('Confirmation required'); }
-          const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member'] });
+          const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request'] });
           res.statusCode = 200; return res.end(JSON.stringify({ registered: result === true, url: `${config.baseUrl}/webhook` }));
         }
         res.statusCode = 405; return res.end('Method not allowed');
