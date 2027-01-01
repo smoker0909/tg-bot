@@ -5,8 +5,8 @@ export function legacyStats(s) {
   return { total_videos: s.videos.length, total_users: progress.length, average_progress: average };
 }
 
-export const readActions = new Set(['get_stats', 'get_logs', 'get_support_tickets', 'get_videos', 'get_channels', 'get_video_meta']);
-export const writeActions = new Set(['clear_logs', 'update_ticket_status', 'broadcast_message', 'reset_user_progress', 'add_video', 'delete_video', 'add_channel', 'remove_channel', 'post_video', 'refresh_channel_posts']);
+export const readActions = new Set(['get_stats', 'get_logs', 'get_support_tickets', 'get_videos', 'get_channels', 'get_video_meta', 'get_membership_channels']);
+export const writeActions = new Set(['clear_logs', 'update_ticket_status', 'broadcast_message', 'reset_user_progress', 'add_video', 'delete_video', 'add_channel', 'remove_channel', 'post_video', 'refresh_channel_posts', 'add_membership_channel', 'remove_membership_channel', 'save_membership_channels']);
 
 export function readAdminAction(s, action) {
   switch (action) {
@@ -16,6 +16,7 @@ export function readAdminAction(s, action) {
     case 'get_videos': return s.videos;
     case 'get_channels': return s.channels || [];
     case 'get_video_meta': return { meta: s.videoMeta || {}, posts: s.channelPosts || {} };
+    case 'get_membership_channels': return s.membershipChannels || [];
     default: throw new Error('Unknown read action');
   }
 }
@@ -56,6 +57,42 @@ export async function performAdminAction(app, action, body) {
     const id = typeof body.channel_id === 'string' ? body.channel_id.trim() : '';
     const removed = await removeChannel(app, id);
     return removed ? { success: true } : { success: false, message: 'Channel not found' };
+  }
+  if (action === 'add_membership_channel') {
+    try {
+      const channel = await app.resolveMembershipChannel(body.channel_id, body.join_url, body.title);
+      const duplicate = await app.store.transaction(s => {
+        if (!Array.isArray(s.membershipChannels)) s.membershipChannels = [];
+        if (s.membershipChannels.some(c => c.id === channel.id)) return true;
+        s.membershipChannels.push(channel);
+        return false;
+      });
+      if (duplicate) return { success: false, message: 'Channel is already in the membership list' };
+      return { success: true, message: 'Membership channel added', channel };
+    } catch (e) {
+      return { success: false, message: String(e?.message || e).slice(0, 220) };
+    }
+  }
+  if (action === 'remove_membership_channel') {
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    const removed = await app.store.transaction(s => {
+      if (!Array.isArray(s.membershipChannels)) s.membershipChannels = [];
+      const before = s.membershipChannels.length;
+      s.membershipChannels = s.membershipChannels.filter(c => c.id !== id);
+      return s.membershipChannels.length !== before;
+    });
+    return removed ? { success: true } : { success: false, message: 'Membership channel not found' };
+  }
+  if (action === 'save_membership_channels') {
+    const list = Array.isArray(body.channels) ? body.channels.slice(0, 100) : [];
+    const selected = new Map();
+    for (const item of list) if (item && typeof item.id === 'string' && item.id) selected.set(item.id, item.active !== false);
+    const channels = await app.store.transaction(s => {
+      if (!Array.isArray(s.membershipChannels)) s.membershipChannels = [];
+      for (const channel of s.membershipChannels) if (selected.has(channel.id)) channel.active = selected.get(channel.id);
+      return structuredClone(s.membershipChannels);
+    });
+    return { success: true, channels };
   }
   if (action === 'add_video') {
     const video = typeof body.video_id === 'string' ? body.video_id.trim() : '';
