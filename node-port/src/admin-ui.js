@@ -429,79 +429,89 @@ async function loadVideos(){
   };
   $('#addVideoBtn')?.addEventListener('click', openAddModal);
   $('#addVideoBtn2')?.addEventListener('click', openAddModal);
-  $('#addVideoThumbFile')?.addEventListener('change', () => {
+  $('#addVideoThumbFile').onchange = () => {
     const file = $('#addVideoThumbFile').files?.[0];
     const prev = $('#addVideoThumbPreview');
     if(!file){ prev.style.display = 'none'; return; }
     const r = new FileReader();
     r.onload = () => { prev.src = String(r.result); prev.style.display = 'block'; };
     r.readAsDataURL(file);
-  });
+  };
   $$('button[data-post]').forEach(btn => btn.addEventListener('click', () => {
     const id = btn.dataset.post; const item = items.find(x => x.file_id === id);
     postVideoId = id; $('#postVideoFileId').textContent = id;
+    $('#postVideoThumbFile').value = ''; $('#postVideoThumbText').value = '';
     const posted = (item && item.posts || []).map(p => p.channel_id);
     $('#postVideoChannels').innerHTML = channelCheckboxes(channels, posted);
     $('#postVideoModal').style.display = 'flex';
   }));
   $$('button[data-delete]').forEach(btn => btn.addEventListener('click', () => { deleteVideoId = btn.dataset.delete; $('#deleteVideoId').textContent = deleteVideoId; $('#deleteVideoModal').style.display = 'flex'; }));
-  $('#confirmAddVideo').addEventListener('click', async () => {
+  $('#confirmAddVideo').onclick = async () => {
+    const btn = $('#confirmAddVideo');
+    if(btn.disabled) return;
     const lines = $('#newVideoIds').value.split('\\n').map(l => l.trim()).filter(Boolean);
     if(!lines.length) return showToast('Enter at least one file ID', 'error');
     const channelIds = $$('#addVideoChannels input:checked').map(i => i.value);
-    const btn = $('#confirmAddVideo'); btn.disabled = true; btn.textContent = 'Adding…';
+    btn.disabled = true; btn.textContent = 'Adding…';
     const wantDefaultThumb = !!($('#addVideoThumbText').value.trim() || $('#addVideoThumbFile').files?.[0]);
     let defaultThumb = '';
     if(wantDefaultThumb){
       defaultThumb = await thumbnailFromInputs('#addVideoThumbText', '#addVideoThumbFile');
       if(!defaultThumb){ btn.disabled = false; btn.textContent = 'Add'; return; }
     }
-    let ok = 0, fail = 0, lastErr = '';
+    const failedLines = [];
+    const submittedIds = new Set();
     for(const line of lines){
       const parts = line.split('|');
       const video_id = parts[0].trim();
+      if(submittedIds.has(video_id)) continue;
+      submittedIds.add(video_id);
       const lineThumb = (parts[1]||'').trim();
       const caption = parts.slice(2).join('|').trim();
       const thumb = lineThumb || defaultThumb;
       const res = await api('add-video', { method: 'POST', body: JSON.stringify({ video_id, thumb, caption, channel_ids: channelIds }) });
-      if(res && res.success) ok++; else { fail++; lastErr = (res && res.message) || lastErr; }
+      if(!res?.success) failedLines.push(line);
     }
-    showToast(ok+' video(s) processed'+(fail?', '+fail+' failed':'')+(lastErr?': '+lastErr:''), fail?'error':'success');
+    const ok = submittedIds.size - failedLines.length;
+    showToast(ok+' video(s) processed'+(failedLines.length?', '+failedLines.length+' failed':''), failedLines.length?'error':'success');
+    $('#newVideoIds').value = failedLines.join('\\n');
     btn.disabled = false; btn.textContent = 'Add';
-    if(ok){ $('#addVideoModal').style.display = 'none'; $('#newVideoIds').value = ''; $('#addVideoThumbFile').value = ''; $('#addVideoThumbText').value = ''; $('#addVideoThumbPreview').style.display = 'none'; loadVideos(); }
-  });
-  $('#confirmPostVideo').addEventListener('click', async () => {
-    if(!postVideoId) return;
+    if(!failedLines.length){ $('#addVideoModal').style.display = 'none'; $('#addVideoThumbFile').value = ''; $('#addVideoThumbText').value = ''; $('#addVideoThumbPreview').style.display = 'none'; }
+    if(ok) loadVideos();
+  };
+  $('#confirmPostVideo').onclick = async () => {
+    const btn = $('#confirmPostVideo'), videoId = postVideoId;
+    if(btn.disabled || !videoId) return;
     const channelIds = $$('#postVideoChannels input:checked').map(i => i.value);
     if(!channelIds.length) return showToast('Select at least one channel', 'error');
-    const btn = $('#confirmPostVideo'); btn.disabled = true; btn.textContent = 'Posting…';
+    btn.disabled = true; btn.textContent = 'Posting…';
     const wantThumb = !!($('#postVideoThumbText').value.trim() || $('#postVideoThumbFile').files?.[0]);
     if(wantThumb){
       const thumb = await thumbnailFromInputs('#postVideoThumbText', '#postVideoThumbFile');
       if(!thumb){ btn.disabled = false; btn.textContent = 'Post'; return; }
-      const upd = await api('add-video', { method: 'POST', body: JSON.stringify({ video_id: postVideoId, thumb, caption: '', channel_ids: [] }) });
+      const upd = await api('add-video', { method: 'POST', body: JSON.stringify({ video_id: videoId, thumb, caption: '', channel_ids: [] }) });
       if(!upd || !upd.success){ btn.disabled = false; btn.textContent = 'Post'; return; }
     }
-    const res = await api('post-video', { method: 'POST', body: JSON.stringify({ video_ids: [postVideoId], channel_ids: channelIds }) });
+    const res = await api('post-video', { method: 'POST', body: JSON.stringify({ video_ids: [videoId], channel_ids: channelIds }) });
     if(res && res.success) showToast('Posted to '+channelIds.length+' channel(s)', 'success'); else if(res) showToast(res.message || 'Posting failed', 'error');
     btn.disabled = false; btn.textContent = 'Post';
     if(res && res.success){ $('#postVideoModal').style.display = 'none'; $('#postVideoThumbFile').value = ''; $('#postVideoThumbText').value = ''; loadVideos(); }
-  });
-  $('#confirmAddChannel')?.addEventListener('click', async () => {
+  };
+  $('#confirmAddChannel').onclick = async () => {
     const id = $('#newChannelId').value.trim(); if(!id) return showToast('Enter a channel ID', 'error');
     const title = $('#newChannelTitle').value.trim();
     const btn = $('#confirmAddChannel'); btn.disabled = true; btn.textContent = 'Adding…';
     const res = await api('add-channel', { method: 'POST', body: JSON.stringify({ channel_id: id, title }) });
     if(res && res.success){ showToast('Channel added', 'success'); $('#addChannelModal').style.display = 'none'; $('#newChannelId').value=''; $('#newChannelTitle').value=''; loadVideos(); }
     btn.disabled = false; btn.textContent = 'Add Channel';
-  });
-  $('#confirmDeleteVideo').addEventListener('click', async () => {
+  };
+  $('#confirmDeleteVideo').onclick = async () => {
     if(!deleteVideoId) return;
     const btn = $('#confirmDeleteVideo'); btn.disabled = true; btn.textContent = 'Deleting…';
     const res = await api('delete-video', { method: 'POST', body: JSON.stringify({ video_id: deleteVideoId }) });
     if(res && res.success){ showToast('Video removed from library', 'success'); $('#deleteVideoModal').style.display = 'none'; deleteVideoId = null; loadVideos(); }
     btn.disabled = false; btn.textContent = 'Delete';
-  });
+  };
 }
 
 async function loadUsers(){
