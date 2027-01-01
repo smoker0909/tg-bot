@@ -99,12 +99,12 @@ export class App {
   }
   async checkMembership(user) {
     const required = this.requiredMembershipChannels(await this.store.snapshot());
-    const missing = [];
+    const joined = [], missing = [];
     for (const channel of required) {
       const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
-      if (!activeMember(r)) missing.push(channel);
+      (activeMember(r) ? joined : missing).push(channel);
     }
-    return { required, missing, ok: missing.length === 0 };
+    return { required, joined, missing, ok: missing.length === 0 };
   }
   async member(user) {
     return (await this.checkMembership(user)).ok;
@@ -184,8 +184,12 @@ export class App {
     }
     s.users[user] = next;
   }
+  rememberMembership(s, user, membershipOk) {
+    if (!s.users?.[user] || typeof membershipOk !== 'boolean') return;
+    s.users[user] = { ...s.users[user], membership_ok: membershipOk, membership_checked_at: new Date(this.clock()).toISOString() };
+  }
   hasUserData(s, user) {
-    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending']) {
+    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending','membershipPending']) {
       if (s[group] && Object.hasOwn(s[group], user)) return true;
     }
     if (s.rates && Object.hasOwn(s.rates, `play_${user}`)) return true;
@@ -196,7 +200,7 @@ export class App {
   }
   removeUserData(s, user, reason = 'left') {
     let changed = false;
-    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending']) {
+    for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending','membershipPending']) {
       if (s[group] && Object.hasOwn(s[group], user)) { delete s[group][user]; changed = true; }
     }
     const rateKey = `play_${user}`;
@@ -225,7 +229,7 @@ export class App {
     }
     return changed;
   }
-  async scheduleUserDeletion(user, reasonKey) {
+  async scheduleUserDeletion(user, reasonKey, membershipOk) {
     if (!/^\d{1,20}$/.test(user) || !reasonKey) return false;
     return this.store.transaction(s => {
       if (!this.hasUserData(s, user)) return false;
@@ -233,6 +237,7 @@ export class App {
       const entry = s.deletions[user] || {};
       if (!Object.hasOwn(entry, reasonKey)) entry[reasonKey] = this.clock();
       s.deletions[user] = entry;
+      if (typeof membershipOk === 'boolean') this.rememberMembership(s, user, membershipOk);
       return true;
     });
   }
@@ -268,6 +273,47 @@ export class App {
     delete entry.bot;
     if (membershipOk === true) { delete s.deletions[user]; return; }
     if (!Object.keys(entry).length) delete s.deletions[user];
+  }
+  membershipMessage(membership) {
+    const total = membership.required.length;
+    if (!membership.joined.length) {
+      return `Channel membership is required.\n\nJoin all ${total} required channel${total === 1 ? '' : 's'} below, then tap Check membership.`;
+    }
+    const joined = membership.joined.map(c => `- ${String(c.title || c.id).slice(0, 80)}`).join('\n');
+    return `Channel membership is required.\n\nYou joined ${membership.joined.length} of ${total} required channels:\n${joined}\n\nJoin the remaining ${membership.missing.length} channel${membership.missing.length === 1 ? '' : 's'} below, then tap Check membership.`;
+  }
+  membershipRows(membership, pendingPlay = '') {
+    const rows = membership.missing.map(c => [{ text: ('Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
+    rows.push([{ text: 'Check membership', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]);
+    return rows;
+  }
+  async rememberMembershipPending(user, action, playToken = '') {
+    if (!/^\d{1,20}$/.test(user)) return;
+    const safeAction = /^[a-z_]{1,40}$/.test(action) ? action : 'start';
+    const safeToken = /^[a-f0-9]{16,64}$/.test(playToken) ? playToken : '';
+    await this.store.transaction(s => {
+      if (!s.membershipPending) s.membershipPending = {};
+      const entry = { action: safeToken ? 'check_membership' : safeAction, expires_at: this.clock() + DAY };
+      if (safeToken) entry.play_token = safeToken;
+      s.membershipPending[user] = entry;
+    });
+  }
+  async notifyMembershipProgress(user) {
+    if (!/^\d{1,20}$/.test(user)) return false;
+    const state = await this.store.snapshot();
+    if (!state.users?.[user]) return false;
+    let membership;
+    try { membership = await this.checkMembership(user); }
+    catch { return false; }
+    await this.store.transaction(s => { this.rememberMembership(s, user, membership.ok); });
+    const pending = state.membershipPending?.[user];
+    const pendingPlay = pending && pending.expires_at > this.clock() && /^[a-f0-9]{16,64}$/.test(String(pending.play_token || '')) ? pending.play_token : '';
+    if (membership.ok) {
+      return this.send(user, 'Membership verified. You joined all required channels. Tap Continue to proceed.', {
+        inline_keyboard: [[{ text: 'Continue', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]]
+      }, 10);
+    }
+    return this.send(user, this.membershipMessage(membership), { inline_keyboard: this.membershipRows(membership, pendingPlay) }, 10);
   }
   mediaChannelIds(s) {
     const ids = new Set();
@@ -617,15 +663,18 @@ export class App {
     const leaving = leftMember(target);
     const joined = activeMember(target);
     if (!leaving && !joined) return false;
+    const newlyJoined = joined && !activeMember(member?.old_chat_member);
     const state = await this.store.snapshot();
     if (!this.requiredMembershipChannels(state).some(channel => String(channel.id) === chatId)) return false;
     const reasonKey = `channel:${chatId}`;
     return this.withUser(user, async () => {
       if (leaving) return this.scheduleUserDeletion(user, reasonKey);
-      return this.store.transaction(s => {
+      const released = await this.store.transaction(s => {
         this.releaseUserDeletionReason(s, user, reasonKey);
         return true;
       });
+      if (newlyJoined) await this.notifyMembershipProgress(user).catch(() => {});
+      return released;
     });
   }
   async handleUpdate(update) {
@@ -702,6 +751,14 @@ export class App {
       return this.completeAddChannel(user, rest);
     }
     // Required membership channels gate every user action, including existing and unverified users.
+    let pendingAction = '';
+    if (action === 'check_membership' || action === 'start_verified') {
+      const pending = pre.membershipPending?.[user];
+      if (pending && pending.expires_at > this.clock()) {
+        if (!replayToken && pending.play_token) replayToken = pending.play_token;
+        if (pending.action && pending.action !== 'check_membership') pendingAction = pending.action;
+      }
+    }
     let membership;
     try { membership = await this.checkMembership(user); }
     catch (e) {
@@ -710,11 +767,15 @@ export class App {
     }
     update.__membershipOk = membership.ok;
     if (!membership.ok) {
-      const rows = membership.missing.map(c => [{ text: ('📢 Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }]);
       const pendingPlay = replayToken || (/^[a-f0-9]{16,64}$/.test(String(update.__playToken || '')) ? update.__playToken : '');
-      rows.push([{ text: '✅ Check membership', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]);
-      return this.send(chat, 'Channel membership is required. Join all required channels below, then tap Check membership.', { inline_keyboard: rows });
+      const nextPending = action === 'check_membership' || action === 'start_verified'
+        ? (pendingAction || 'check_membership')
+        : action;
+      await this.rememberMembershipPending(user, nextPending, pendingPlay);
+      return this.send(chat, this.membershipMessage(membership), { inline_keyboard: this.membershipRows(membership, pendingPlay) }, 10);
     }
+    if (pre.membershipPending?.[user]) await this.store.transaction(s => { delete s.membershipPending?.[user]; });
+    if (action === 'check_membership' || action === 'start_verified') action = pendingAction || 'start';
     if (action === 'support' || action === 'support_ticket') {
       if (String(chat) !== user) return this.send(chat, 'Open a private chat with the bot to request support.', null);
       if (this.config.supportMiniAppName) {
@@ -733,7 +794,6 @@ export class App {
       if (!entry || entry.expires_at <= this.clock() || !entry.video_id) return this.send(chat, 'This video link is invalid or the video was removed.', null);
       update = { ...update, __playVideo: entry.video_id };
     }
-    if (action === 'check_membership' || action === 'start_verified') action = 'start';
     let state = await this.store.snapshot();
     if (!update.__playVideo && ['check_verification', 'request_verification', 'verify'].includes(action)) {
       const access = this.playAccessState(state, user);
