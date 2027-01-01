@@ -6,7 +6,7 @@ export async function registerWebhook(telegram, config) {
   return telegram.call('setWebhook', {
     url: `${config.baseUrl}/webhook`,
     secret_token: config.webhookSecret,
-    allowed_updates: ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member']
+    allowed_updates: ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request']
   });
 }
 
