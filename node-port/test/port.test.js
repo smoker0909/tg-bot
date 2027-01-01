@@ -140,8 +140,12 @@ test('membership gate, verification failure and duplicate updates', async t => {
   await f.app.handleUpdate(message('/start'));
   assert.equal((await f.store.snapshot()).verification['1'], undefined);
   assert.match(f.calls.at(-1).args.text, /unavailable/);
-  await f.store.transaction(s => { s.verification['1'] = { verified:true, expires_at:1800000000000 }; s.videos = ['file']; });
-  f.config.channelId = 'example-channel';
+  await f.store.transaction(s => {
+    s.verification['1'] = { verified:true, expires_at:1800000000000 };
+    s.videos = ['file'];
+    s.membershipChannels = [{ id: '-100777', title: 'Members', join_url: 'https://t.me/members', active: true }];
+  });
+  f.config.channelId = 'example-setup';
   f.app.telegram.call = async (method, args) => {
     f.calls.push({ method, args });
     if (method === 'getChatMember') return { status:'left' };
@@ -150,9 +154,85 @@ test('membership gate, verification failure and duplicate updates', async t => {
   await f.app.handleUpdate(message('/next', 1, 2));
   assert.equal((await f.store.snapshot()).progress['1'], undefined);
   assert.match(f.calls.at(-1).args.text, /membership/i);
+  assert.equal(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url, 'https://t.me/members');
   const before = f.calls.length;
   await f.app.handleUpdate(message('/next', 1, 2));
   assert.equal(f.calls.length, before);
+});
+
+test('admin manages multiple membership channels without exposing the setup channel', async t => {
+  const f = await fixture(t);
+  const chats = {
+    '@members': { id: -100777, type: 'channel', title: 'Members', username: 'members' },
+    '-100999': { id: -100999, type: 'channel', title: 'Private Updates' },
+    '-1006048071326': { id: -1006048071326, type: 'channel', title: 'Setup', username: 'private_setup' }
+  };
+  const joined = new Set();
+  f.config.channelId = '-1006048071326';
+  f.app.telegram.call = async (method, args) => {
+    f.calls.push({ method, args });
+    if (method === 'getChat') {
+      const chat = chats[args.chat_id];
+      if (!chat) throw new Error('Bad Request: chat not found');
+      return chat;
+    }
+    if (method === 'getMe') return { id: 999 };
+    if (method === 'getChatMember') {
+      if (args.user_id === 999) return { status: 'administrator' };
+      return { status: joined.has(String(args.chat_id)) ? 'member' : 'left' };
+    }
+    if (method === 'exportChatInviteLink') return 'https://t.me/+exportedInvite';
+    return { message_id: f.calls.length };
+  };
+  let res = await performAdminAction(f.app, 'add_membership_channel', { channel_id: '-1006048071326' });
+  assert.equal(res.success, false);
+  assert.match(res.message, /setup channel/i);
+  res = await performAdminAction(f.app, 'add_membership_channel', { channel_id: '@members' });
+  assert.equal(res.success, true);
+  assert.equal(res.channel.id, '-100777');
+  assert.equal(res.channel.join_url, 'https://t.me/members');
+  res = await performAdminAction(f.app, 'add_membership_channel', { channel_id: '-100999', title: 'Private', join_url: 'https://t.me/+privateInvite' });
+  assert.equal(res.success, true);
+  assert.equal(res.channel.title, 'Private');
+  res = await performAdminAction(f.app, 'add_membership_channel', { channel_id: '@members' });
+  assert.equal(res.success, false);
+  let stored = await f.store.snapshot();
+  assert.equal(stored.membershipChannels.length, 2);
+  assert.equal(f.app.requiredMembershipChannels({
+    membershipChannels: [
+      { id: '-1006048071326', join_url: 'https://t.me/setup', active: true },
+      { id: '-100777', join_url: 'https://t.me/members', active: true }
+    ]
+  }).map(c => c.id).join(','), '-100777');
+
+  res = await performAdminAction(f.app, 'save_membership_channels', { channels: [{ id: '-100777', active: true }, { id: '-100999', active: false }] });
+  assert.equal(res.success, true);
+  assert.equal((await f.store.snapshot()).membershipChannels.find(c => c.id === '-100999').active, false);
+  await performAdminAction(f.app, 'save_membership_channels', { channels: [{ id: '-100777', active: true }, { id: '-100999', active: true }] });
+
+  await f.store.transaction(s => { s.verification['1'] = { verified: true, expires_at: 1800000000000 }; });
+  await f.app.handleUpdate(message('/start', 1, 1));
+  let last = f.calls.at(-1);
+  assert.equal(last.method, 'sendMessage');
+  assert.match(last.args.text, /membership is required/i);
+  let kb = last.args.reply_markup.inline_keyboard;
+  assert.deepEqual(kb.slice(0, 2).map(row => row[0].url), ['https://t.me/members', 'https://t.me/+privateInvite']);
+  assert.equal(kb.at(-1)[0].callback_data, 'check_membership');
+  assert.ok(!JSON.stringify(kb).includes('private_setup') && !JSON.stringify(kb).includes('-1006048071326'));
+
+  joined.add('-100777');
+  await f.app.handleUpdate(message('/start', 1, 2));
+  last = f.calls.at(-1);
+  assert.match(last.args.text, /membership is required/i);
+  assert.equal(last.args.reply_markup.inline_keyboard.length, 2);
+  joined.add('-100999');
+  await f.app.handleUpdate(message('/start', 1, 3));
+  assert.match(f.calls.at(-1).args.text, /Welcome/i);
+
+  res = await performAdminAction(f.app, 'remove_membership_channel', { id: '-100999' });
+  assert.equal(res.success, true);
+  stored = await f.store.snapshot();
+  assert.equal(stored.membershipChannels.length, 1);
 });
 
 test('HTTP rejects forged webhook and admin CSRF; supports tickets', async t => {
