@@ -82,6 +82,21 @@ export class App {
     if (this.config.channelId) ids.add(String(this.config.channelId));
     return [...ids];
   }
+  isSetupChannel(id, username) {
+    const configured = String(this.config.channelId || '').toLowerCase();
+    return !!configured && (configured === String(id ?? '').toLowerCase() ||
+      !!username && configured === `@${String(username).toLowerCase()}`);
+  }
+  setupVideoIds(state) {
+    const fromSetup = new Set();
+    for (const control of Object.values(state.controlPosts || {})) {
+      if (this.isSetupChannel(control.chat_id)) fromSetup.add(control.video_id);
+    }
+    return state.videos.filter(id => {
+      const meta = state.videoMeta[id];
+      return fromSetup.has(id) || this.isSetupChannel(meta?.source_channel, meta?.source_channel_username);
+    });
+  }
   async extractVideoMeta(video) {
     const meta = { thumb: video.thumbnail?.file_id || video.thumb?.file_id || '' };
     // The hosted Bot API cannot get a download path for files above 20 MB.
@@ -94,17 +109,13 @@ export class App {
     return meta;
   }
   async handleChannelPost(post) {
-    const s = await this.store.snapshot();
     const channelId = String(post.chat.id);
-    const mainId = String(this.config.channelId || '').replace(/^@/, '');
-    const isMain = !mainId || channelId === mainId || channelId === this.config.channelId || channelId === `@${mainId}`;
-    const document = isMain && post.document?.mime_type === 'video/mp4' ? post.document : null;
+    if (!this.isSetupChannel(channelId, post.chat.username)) return;
+    const document = post.document?.mime_type === 'video/mp4' ? post.document : null;
     const video = post.video || document;
     if (!video) return; // photo-only posts are media notifications, not library uploads
-    if ((s.channelPosts?.[channelId] || []).some(p => p.message_id === post.message_id)) return; // our own published post
     const id = video.file_id;
     if (typeof id !== 'string' || !id || id.length > 1024) return;
-    if (!isMain && !s.channels.some(c => String(c.id) === channelId)) return;
     const meta = await this.extractVideoMeta(video);
     await this.withLibrary(() => this.store.transaction(st => {
       if (!st.videos.includes(id)) st.videos.push(id);
@@ -116,10 +127,11 @@ export class App {
         file_path: meta.file_path || prev.file_path || '',
         caption: typeof post.caption === 'string' ? post.caption.slice(0, 900) : (prev.caption || ''),
         source_channel: channelId,
+        source_channel_username: post.chat.username || '',
         added_at: prev.added_at || new Date(this.clock()).toISOString()
       };
     }));
-    if (isMain) await this.sendControlMessage(channelId, id);
+    await this.sendControlMessage(channelId, id);
   }
   async sendControlMessage(channelId, videoId) {
     const s = await this.store.snapshot();
