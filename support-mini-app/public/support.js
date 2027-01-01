@@ -8,18 +8,32 @@ const statusLabels = { open: 'Open', in_progress: 'In progress', resolved: 'Reso
 let admin = false, page = 1, currentTicket = '', busy = false;
 let createRequest, replyRequest;
 
+function signedUserId() {
+  let id = telegram.initDataUnsafe?.user?.id;
+  if (!id) {
+    try { id = JSON.parse(new URLSearchParams(telegram.initData).get('user') || 'null')?.id; } catch {}
+  }
+  return String(id || '');
+}
+
 async function api(action, input = {}) {
   if (!location.hostname.endsWith('.tgcloud.ai')) {
-    const response = await fetch('/api/support', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ...input, action, initData: telegram.initData,
-        telegramUserId: String(telegram.initDataUnsafe?.user?.id || '')
-      })
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Support is temporarily unavailable.');
+    let response;
+    try {
+      response = await fetch('/api/support', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...input, action, initData: telegram.initData, telegramUserId: signedUserId()
+        })
+      });
+    } catch {
+      throw new Error('Could not reach Support. Check your connection and try again.');
+    }
+    let result = null;
+    try { result = await response.json(); } catch {}
+    if (!response.ok) throw new Error(result?.error || 'Support is temporarily unavailable. Try again shortly.');
+    if (!result) throw new Error('Support is temporarily unavailable. Try again shortly.');
     return result;
   }
   if (!telegram.Serverless?.call) throw new Error('Update Telegram and reopen Support.');
@@ -119,6 +133,7 @@ if (!telegram?.initData) {
   telegram?.ready();
 } else {
   telegram.ready();
+  telegram.expand?.();
   const back = () => run(showListView);
   byId('back').onclick = back;
   telegram.BackButton?.onClick(back);
