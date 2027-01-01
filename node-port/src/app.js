@@ -350,7 +350,13 @@ export class App {
       } catch { return this.send(chat, 'Verification is currently unavailable. Please try later.', null); }
     }
     if (action === 'check_verification') return this.send(chat, 'Verification is active for up to 24 hours.');
-    if (!await this.member(user)) {
+    let isMember = false;
+    try { isMember = await this.member(user); }
+    catch (e) {
+      await this.log(`Membership check failed for ${user}: ${String(e?.message || e).slice(0, 180)}`, 'error');
+      return this.send(chat, 'Could not check channel membership right now. Please try again in a moment.', null);
+    }
+    if (!isMember) {
       const keyboard = this.config.channelJoinUrl ? { inline_keyboard: [[{ text: 'Join channel', url: this.config.channelJoinUrl }],[{ text: 'Check membership', callback_data: 'check_membership' }]] } : null;
       return this.send(chat, 'Channel membership is required.', keyboard);
     }
@@ -363,7 +369,13 @@ export class App {
       const rateKey = `play_${user}`, last = state.rates[rateKey];
       if (last && this.clock() - last < 2000) return this.send(chat, 'Please wait a moment before opening another video link.');
       await this.store.transaction(s => { s.rates[rateKey] = this.clock(); });
-      const result = await this.telegram.call('sendVideo', { chat_id: chat, video: videoId, caption: 'Video delivered!', protect_content: true });
+      let result;
+      try {
+        result = await this.telegram.call('sendVideo', { chat_id: chat, video: videoId, caption: 'Video delivered!', protect_content: true });
+      } catch (e) {
+        await this.log(`Play delivery failed for video ${videoId.slice(0, 24)}: ${String(e?.message || e).slice(0, 180)}`, 'error');
+        return this.send(chat, 'This video is unavailable right now. Please open another video link from the channel.', null);
+      }
       await this.store.transaction(s => {
         s.requests[user] = Number(s.requests[user] || 0) + 1;
         const today = new Date(this.clock()).toISOString().slice(0, 10);
