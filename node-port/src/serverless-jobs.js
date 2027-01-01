@@ -32,5 +32,22 @@ export async function runServerlessJobs(app) {
       await app.telegram.call('sendMessage', { chat_id: app.config.adminTelegramId, text: `Daily statistics: ${s.videos.length} videos, ${Object.keys(s.requests).length} users. Videos delivered today (UTC): ${s.dailyVideos[date] || 0}.` });
       await app.store.transaction(state => { state.jobs.daily = date; });
     }
+    // Self-heal webhook: ensure chat_join_request is in allowed_updates
+    try {
+      const webhook = await app.telegram.call('getWebhookInfo');
+      const current = webhook?.allowed_updates || [];
+      const required = ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request'];
+      const missing = required.filter(u => !current.includes(u));
+      if (missing.length > 0) {
+        await app.telegram.call('setWebhook', {
+          url: `${app.config.baseUrl}/webhook`,
+          secret_token: app.config.webhookSecret,
+          allowed_updates: required
+        });
+        await app.log(`Webhook self-healed: added missing allowed_updates ${missing.join(', ')}`, 'info');
+      }
+    } catch (e) {
+      await app.log(`Webhook self-heal failed: ${String(e?.message || e).slice(0, 200)}`, 'warn');
+    }
   });
 }
