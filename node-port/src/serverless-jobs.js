@@ -5,6 +5,7 @@ export async function runServerlessJobs(app) {
     const now = app.clock(), wall = Date.now(), date = new Date(now).toISOString().slice(0,10);
     await app.store.transaction(s => {
       for (const group of ['verification','premium','supportLinks']) for (const [id, v] of Object.entries(s[group])) if (v.expires_at <= now) delete s[group][id];
+      app.purgeDueDeletions(s, now);
       for (const [key, time] of Object.entries(s.rates)) if (time < now - 86400000) delete s.rates[key];
       for (const [id, session] of Object.entries(s.adminSessions)) if (session.expires <= wall) delete s.adminSessions[id];
       for (const [key, value] of Object.entries(s.httpLimits)) {
