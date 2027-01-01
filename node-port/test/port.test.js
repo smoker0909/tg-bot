@@ -216,9 +216,15 @@ test('store serializes concurrent updates and survives restart', async t => {
 test('membership gate, verification failure and duplicate updates', async t => {
   const f = await fixture(t);
   f.app.shortener = { shorten: async () => { throw Error('offline'); } };
-  await f.app.handleUpdate(message('/start'));
+  const demoToken = 'e'.repeat(32);
+  await f.store.transaction(s => {
+    s.videos = ['file'];
+    s.playAccess['1'] = { free_used: 3, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
+    s.playLinks[demoToken] = { video_id: 'file', channel_id: '-1001', expires_at: 1800000000000 };
+  });
+  await f.app.handleUpdate(message(`/start play_${demoToken}`, 1, 1));
   assert.equal((await f.store.snapshot()).verification['1'], undefined);
-  assert.match(f.calls.at(-1).args.text, /unavailable/);
+  assert.match(f.calls.filter(c => c.method === 'sendMessage').at(-1).args.text, /unavailable/);
   await f.store.transaction(s => {
     s.verification['1'] = { verified:true, expires_at:1800000000000 };
     s.videos = ['file'];
@@ -257,7 +263,7 @@ test('required channel membership blocks existing, unverified and support users 
   assert.match(f.calls.at(-1).args.text, /membership is required/i);
   status = 'member';
   await f.app.handleUpdate(message('/start', 1, 3));
-  assert.match(f.calls.at(-1).args.text, /Complete verification/i);
+  assert.match(f.calls.at(-1).args.text, /free demo/i);
   await f.app.handleUpdate(message('/support', 1, 4));
   assert.match(f.calls.at(-1).args.text, /Create a support ticket/i);
 });
@@ -294,6 +300,106 @@ test('play link continues after joining the required membership channel', async 
   assert.equal(delivered.args.video, 'video-one');
   const ready = f.calls.filter(c => c.method === 'sendMessage').at(-1);
   assert.equal(ready.args.text, 'Your video is ready.');
+});
+
+test('three free demo videos then GP Links verification unlocks 20 videos for 3 hours and repeats', async t => {
+  const f = await fixture(t);
+  const videoIds = Array.from({ length: 25 }, (_, i) => `video-${i}`);
+  const tokens = Array.from({ length: 25 }, (_, i) => (i + 1).toString(16).padStart(32, '0'));
+  await f.store.transaction(s => {
+    s.videos = videoIds;
+    tokens.forEach((token, i) => { s.playLinks[token] = { video_id: videoIds[i], channel_id: '-1001', expires_at: 1800000000000 }; });
+  });
+  let updateId = 0;
+  const play = async i => {
+    f.advance(3000);
+    await f.app.handleUpdate(message(`/start play_${tokens[i]}`, 1, ++updateId));
+  };
+  const click = async data => {
+    f.advance(1000);
+    await f.app.handleUpdate({ update_id: ++updateId, callback_query: { id: `cb-${updateId}`, from: { id: 1, first_name: 'Tester' }, message: { chat: { id: 1 } }, data } });
+  };
+  const sentVideos = () => f.calls.filter(c => c.method === 'sendVideo');
+  const lastMessage = () => f.calls.filter(c => c.method === 'sendMessage').at(-1);
+  for (let i = 0; i < 3; i++) await play(i);
+  assert.equal(sentVideos().length, 3);
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 3);
+
+  await play(3);
+  assert.equal(sentVideos().length, 3);
+  let prompt = lastMessage();
+  assert.match(prompt.args.text, /3 free demo videos are complete/i);
+  assert.match(prompt.args.text, /20 more videos for 3 hours/i);
+  let verifyUrl = new URL(prompt.args.reply_markup.inline_keyboard[0][0].url);
+  assert.equal(verifyUrl.pathname, '/verification');
+  let checkButton = prompt.args.reply_markup.inline_keyboard[1][0];
+  assert.equal(checkButton.callback_data, `check_verification:play:${tokens[3]}`);
+
+  await click(checkButton.callback_data);
+  assert.equal(sentVideos().length, 3);
+  assert.match(lastMessage().args.text, /3 free demo videos are complete/i);
+  const verifyToken = verifyUrl.searchParams.get('token');
+  assert.equal(await f.app.verify('1', 'wrong'), false);
+  assert.equal(await f.app.verify('1', verifyToken), true);
+  assert.equal(await f.app.verify('1', verifyToken), false);
+  let access = (await f.store.snapshot()).playAccess['1'];
+  assert.equal(access.pass_used, 0);
+  assert.equal(access.pass_expires_at, f.app.clock() + 3 * 60 * 60 * 1000);
+
+  await click(checkButton.callback_data);
+  assert.equal(sentVideos().length, 4);
+  await play(4);
+  assert.equal(sentVideos().length, 5);
+  for (let i = 5; i < 23; i++) await play(i);
+  assert.equal(sentVideos().length, 23);
+  access = (await f.store.snapshot()).playAccess['1'];
+  assert.equal(access.pass_used, 20);
+
+  await play(23);
+  assert.equal(sentVideos().length, 23);
+  prompt = lastMessage();
+  assert.match(prompt.args.text, /completed 20 videos/i);
+  assert.match(prompt.args.text, /20 more videos for 3 hours/i);
+  const secondVerifyUrl = new URL(prompt.args.reply_markup.inline_keyboard[0][0].url);
+  assert.notEqual(secondVerifyUrl.searchParams.get('token'), verifyToken);
+  checkButton = prompt.args.reply_markup.inline_keyboard[1][0];
+  assert.equal(checkButton.callback_data, `check_verification:play:${tokens[23]}`);
+  assert.equal(await f.app.verify('1', secondVerifyUrl.searchParams.get('token')), true);
+  access = (await f.store.snapshot()).playAccess['1'];
+  assert.equal(access.pass_used, 0);
+  assert.equal(access.passes, 2);
+  await click(checkButton.callback_data);
+  assert.equal(sentVideos().length, 24);
+  assert.equal((await f.store.snapshot()).playAccess['1'].pass_used, 1);
+
+  f.advance(3 * 60 * 60 * 1000 + 1000);
+  await play(24);
+  assert.equal(sentVideos().length, 24);
+  prompt = lastMessage();
+  assert.match(prompt.args.text, /3-hour access has expired/i);
+  assert.match(prompt.args.reply_markup.inline_keyboard[0][0].url, /\/verification\?/);
+});
+
+test('failed video delivery does not consume a free demo video', async t => {
+  const f = await fixture(t);
+  const token = 'd'.repeat(32);
+  await f.store.transaction(s => {
+    s.videos = ['video-one'];
+    s.playLinks[token] = { video_id: 'video-one', channel_id: '-1001', expires_at: 1800000000000 };
+    s.playAccess['1'] = { free_used: 2, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
+  });
+  f.failVideo(true);
+  await f.app.handleUpdate(message(`/start play_${token}`, 1, 1));
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 2);
+  f.failVideo(false);
+  f.advance(3000);
+  await f.app.handleUpdate(message(`/start play_${token}`, 1, 2));
+  assert.equal((await f.store.snapshot()).playAccess['1'].free_used, 3);
+  const videosBefore = f.calls.filter(c => c.method === 'sendVideo').length;
+  f.advance(3000);
+  await f.app.handleUpdate(message(`/start play_${token}`, 1, 3));
+  assert.equal(f.calls.filter(c => c.method === 'sendVideo').length, videosBefore);
+  assert.match(f.calls.filter(c => c.method === 'sendMessage').at(-1).args.text, /3 free demo videos are complete/i);
 });
 
 function miniInitData(botToken, userId, authDate) {
@@ -834,8 +940,16 @@ test('broadcast partial delivery persists and interrupted recipients require exp
 
 test('verification link GET does not activate access until an explicit valid POST', async t => {
   const f = await fixture(t);
-  await f.app.handleUpdate(message('/start'));
-  const link = new URL(f.calls.at(-1).args.reply_markup.inline_keyboard[0][0].url);
+  const demoToken = 'f'.repeat(32);
+  await f.store.transaction(s => {
+    s.videos = ['video-one'];
+    s.playAccess['1'] = { free_used: 3, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
+    s.playLinks[demoToken] = { video_id: 'video-one', channel_id: '-1001', expires_at: 1800000000000 };
+  });
+  await f.app.handleUpdate(message(`/start play_${demoToken}`, 1, 1));
+  const prompt = f.calls.filter(c => c.method === 'sendMessage').at(-1);
+  const link = new URL(prompt.args.reply_markup.inline_keyboard[0][0].url);
+  assert.equal(link.pathname, '/verification');
   const server = createServer(f.app, f.config);
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -843,7 +957,7 @@ test('verification link GET does not activate access until an explicit valid POS
   let r = await fetch(base + link.pathname + link.search);
   assert.equal(r.status,200);
   assert.equal(r.headers.get('cache-control'),'no-store');
-  assert.match(await r.text(), /Confirm verification/);
+  assert.match(await r.text(), /Confirm GP Links verification/);
   assert.equal(await f.app.verified('1'),false);
   r = await fetch(base + '/verification',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({user:'1',token:'wrong'})});
   assert.equal(r.status,403);
@@ -851,6 +965,8 @@ test('verification link GET does not activate access until an explicit valid POS
   r = await fetch(base + '/verification',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({user:link.searchParams.get('user'),token:link.searchParams.get('token')})});
   assert.equal(r.status,200);
   assert.equal(await f.app.verified('1'),true);
+  r = await fetch(base + '/verification',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({user:link.searchParams.get('user'),token:link.searchParams.get('token')})});
+  assert.equal(r.status,403);
 });
 
 test('health is non-sensitive liveness and malformed webhook bodies return client errors', async t => {
