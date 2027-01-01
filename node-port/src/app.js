@@ -104,10 +104,16 @@ export class App {
     const requests = state.membershipRequests?.[user] || {};
     const joined = [], requestedChannels = [], missing = [];
     for (const channel of required) {
-      const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
+      let isMember = false;
+      try {
+        const r = await this.telegram.call('getChatMember', { chat_id: channel.id, user_id: user });
+        isMember = activeMember(r);
+      } catch (e) {
+        await this.log(`getChatMember failed for user ${user} in channel ${channel.id}: ${String(e?.message || e).slice(0, 180)}`, 'warn');
+      }
       const chanId = String(channel.id);
       const requested = Object.hasOwn(requests, chanId) || (channel.username && Object.hasOwn(requests, '@' + channel.username.toLowerCase()));
-      if (activeMember(r)) joined.push(channel);
+      if (isMember) joined.push(channel);
       else if (requested) requestedChannels.push(channel);
       else missing.push(channel);
     }
@@ -306,11 +312,7 @@ export class App {
     return `Channel membership is required.\n\n${lines.join('\n')}`;
   }
   membershipRows(membership, pendingPlay = '', userId = '') {
-    const state = this.store.snapshot ? null : null; // placeholder for sync version
-    // This is now sync - requests must be passed via membership.requests or we rely on checkMembership's requested array
     const rows = membership.missing.map(c => {
-      // checkMembership already puts requested channels in membership.requested, not missing
-      // But as a fallback, check if the channel is actually requested
       const isRequested = membership.requested?.some(rc => rc.id === c.id) || false;
       if (isRequested) {
         return [{ text: `⏳ ${String(c.title || 'channel').slice(0, 55)} (requested)`, callback_data: 'noop' }];
