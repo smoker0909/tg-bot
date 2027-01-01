@@ -201,7 +201,8 @@ const views = [
   {id:'users',label:'Users',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>'},
   {id:'support',label:'Support',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'},
   {id:'logs',label:'Logs',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>'},
-  {id:'channel',label:'Channel',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>'},
+  {id:'channel',label:'Setup Channel',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>'},
+  {id:'membership',label:'Membership Channels',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>'},
   {id:'settings',label:'Settings',icon:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>'}
 ];
 let deleteVideoId = null, resetUserId = null, postVideoId = null;
@@ -288,6 +289,7 @@ async function loadView(view){
       case 'support': await loadSupport(); break;
       case 'logs': await loadLogs(); break;
       case 'channel': await loadChannel(); break;
+      case 'membership': await loadMembership(); break;
       case 'settings': await loadSettings(); break;
     }
   }catch(e){
@@ -321,7 +323,8 @@ async function loadDashboard(){
       '<section class="card"><div class="card-header"><h2 class="card-title">Quick Actions</h2></div><div class="card-body"><div class="btn-group" style="display:flex;flex-wrap:wrap;gap:.5rem">' +
         '<button class="primary" data-go="videos"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="5" width="15" height="14" rx="2"/><polygon points="23 7 16 12 23 17 23 7"/></svg>Manage Videos</button>' +
         '<button data-go="users"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>View Users</button>' +
-        '<button data-go="channel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>Channel Status</button>' +
+        '<button data-go="channel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>Setup Channel</button>' +
+        '<button data-go="membership"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>Membership Channels</button>' +
         '<button data-go="support"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>Support Tickets</button>' +
       '</div></div></section>' +
     '</div>';
@@ -552,7 +555,7 @@ async function loadLogs(){
 async function loadSettings(){
   $('#app').innerHTML =
     '<div class="content-grid">' +
-      '<section class="card"><div class="card-header"><h2 class="card-title">Bot Configuration</h2></div><div class="card-body"><dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.5rem;font-size:.85rem"><dt style="color:var(--muted)">Bot Username</dt><dd><strong>@'+escapeHtml(config.botUsername||'—')+'</strong></dd><dt style="color:var(--muted)">Channel ID</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml(config.channelId||'Not configured')+'</code></dd><dt style="color:var(--muted)">Base URL</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml(config.baseUrl||'—')+'</code></dd><dt style="color:var(--muted)">Mode</dt><dd><span class="badge '+(config.serverless?'badge-info':'badge-success')+'">'+(config.serverless?'Serverless (Vercel)':'Self-hosted')+'</span></dd></dl></div></section>' +
+      '<section class="card"><div class="card-header"><h2 class="card-title">Bot Configuration</h2></div><div class="card-body"><dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.5rem;font-size:.85rem"><dt style="color:var(--muted)">Bot Username</dt><dd><strong>@'+escapeHtml(config.botUsername||'—')+'</strong></dd><dt style="color:var(--muted)">Setup Channel ID</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml(config.channelId||'Not configured')+'</code></dd><dt style="color:var(--muted)">Base URL</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml(config.baseUrl||'—')+'</code></dd><dt style="color:var(--muted)">Mode</dt><dd><span class="badge '+(config.serverless?'badge-info':'badge-success')+'">'+(config.serverless?'Serverless (Vercel)':'Self-hosted')+'</span></dd></dl></div></section>' +
       '<section class="card"><div class="card-header"><h2 class="card-title">Admin Account</h2></div><div class="card-body"><p style="margin:0 0 1rem;color:var(--muted)">Credentials are managed via Vercel environment variables.</p><div class="form-row"><div class="form-group"><label>Admin Username</label><input type="text" value="'+escapeHtml(config.adminUsername||'—')+'" disabled></div><div class="form-group"><label>Admin Password</label><input type="password" value="••••••••" disabled></div></div><p style="margin:1rem 0 0;color:var(--muted);font-size:.8rem">Set <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> (≥16 chars) in Vercel project settings, then redeploy.</p></div></section>' +
       '<section class="card"><div class="card-header"><h2 class="card-title">Danger Zone</h2></div><div class="card-body"><p style="margin:0 0 1rem;color:var(--muted)">Irreversible actions.</p><div class="btn-group"><button class="danger" id="clearLogsBtn2"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>Clear All Logs</button></div></div></section>' +
     '</div>';
@@ -574,7 +577,7 @@ async function loadChannel(){
     '<div class="content-grid">' +
       '<section class="card"><div class="card-header"><h2 class="card-title">Bot Info</h2></div><div class="card-body"><dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.5rem;font-size:.85rem"><dt style="color:var(--muted)">Bot ID</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+me.id+'</code></dd><dt style="color:var(--muted)">Username</dt><dd><strong>@'+escapeHtml(me.username)+'</strong></dd><dt style="color:var(--muted)">Name</dt><dd>'+escapeHtml(me.first_name)+'</dd></dl></div></section>' +
       '<section class="card"><div class="card-header"><h2 class="card-title">Webhook Status</h2></div><div class="card-body"><dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.5rem;font-size:.85rem"><dt style="color:var(--muted)">URL</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block">'+escapeHtml((webhook&&webhook.url)||'Not set')+'</code></dd><dt style="color:var(--muted)">Pending Updates</dt><dd><strong>'+((webhook&&webhook.pending_update_count)||0)+'</strong></dd><dt style="color:var(--muted)">Max Connections</dt><dd><strong>'+((webhook&&webhook.max_connections)||40)+'</strong></dd><dt style="color:var(--muted)">Allowed Updates</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px;font-size:.7rem">'+escapeHtml(((webhook&&webhook.allowed_updates)||[]).join(', '))+'</code></dd><dt style="color:var(--muted)">IP Address</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml((webhook&&webhook.ip_address)||'—')+'</code></dd></dl><div class="card-footer"><button class="primary" id="registerWebhookBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>Register/Update Webhook</button></div></section>' +
-      '<section class="card"><div class="card-header"><h2 class="card-title">Channel Status</h2></div><div class="card-body"><dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.5rem;font-size:.85rem"><dt style="color:var(--muted)">Channel ID</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml(config.channelId||'Not configured')+'</code></dd><dt style="color:var(--muted)">Bot Status</dt><dd>'+statusBadge+'</dd><dt style="color:var(--muted)">Is Member</dt><dd><span class="badge '+(channel&&channel.bot_is_member?'badge-success':'badge-danger')+'">'+(channel&&channel.bot_is_member?'Yes':'No')+'</span></dd><dt style="color:var(--muted)">Can Post Messages</dt><dd><span class="badge '+(canPost?'badge-success':'badge-danger')+'">'+(canPost?'Yes ✓':'No ✗')+'</span></dd>'+(channel&&channel.error?'<dt style="color:var(--muted)">Error</dt><dd style="color:var(--danger)"><code style="background:var(--danger-light);padding:.2rem .5rem;border-radius:4px;display:block">'+escapeHtml(channel.error)+'</code></dd>':'')+'</dl><p style="margin:1rem 0 0;color:var(--muted);font-size:.8rem">Post videos to this channel to auto-add them to the library. Bot must be an admin with <strong>Post Messages</strong> permission.</p></div></section>' +
+      '<section class="card"><div class="card-header"><h2 class="card-title">Setup Channel Status</h2></div><div class="card-body"><dl style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:.5rem 1.5rem;font-size:.85rem"><dt style="color:var(--muted)">Setup Channel ID</dt><dd><code style="background:var(--code-bg);padding:.2rem .5rem;border-radius:4px">'+escapeHtml(config.channelId||'Not configured')+'</code></dd><dt style="color:var(--muted)">Bot Status</dt><dd>'+statusBadge+'</dd><dt style="color:var(--muted)">Is Member</dt><dd><span class="badge '+(channel&&channel.bot_is_member?'badge-success':'badge-danger')+'">'+(channel&&channel.bot_is_member?'Yes':'No')+'</span></dd><dt style="color:var(--muted)">Can Post Messages</dt><dd><span class="badge '+(canPost?'badge-success':'badge-danger')+'">'+(canPost?'Yes ✓':'No ✗')+'</span></dd>'+(channel&&channel.error?'<dt style="color:var(--muted)">Error</dt><dd style="color:var(--danger)"><code style="background:var(--danger-light);padding:.2rem .5rem;border-radius:4px;display:block">'+escapeHtml(channel.error)+'</code></dd>':'')+'</dl><p style="margin:1rem 0 0;color:var(--muted);font-size:.8rem">Private setup channel for video uploads. It is never shown to users or used for membership checks. Bot must be an admin with <strong>Post Messages</strong> permission.</p></div></section>' +
     '</div>';
   $('#registerWebhookBtn').addEventListener('click', async () => {
     const btn = $('#registerWebhookBtn'); btn.disabled = true; btn.innerHTML = '<div class="spinner" style="width:16px;height:16px"></div><span>Registering…</span>';
@@ -583,6 +586,51 @@ async function loadChannel(){
     btn.disabled = false; btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>Register/Update Webhook';
     if(res) loadChannel();
   });
+}
+
+async function loadMembership(){
+  const data = await api('membership-channels');
+  if(!data) return;
+  const channels = Array.isArray(data.channels) ? data.channels : [];
+  const rows = channels.length ? channels.map(c =>
+    '<div style="display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.75rem 0;border-bottom:1px solid var(--border)">' +
+      '<label class="check-row" style="margin:0;display:flex;align-items:flex-start;gap:.65rem;cursor:pointer"><input type="checkbox" data-membership-active="'+escapeHtml(c.id)+'"'+(c.active !== false ? ' checked' : '')+' style="margin-top:.2rem"><span><strong>'+escapeHtml(c.title||c.id)+'</strong> <code style="font-size:.72rem">'+escapeHtml(c.id)+'</code><br><a href="'+escapeHtml(c.join_url)+'" target="_blank" rel="noopener" style="font-size:.75rem;color:var(--accent)">'+escapeHtml(c.join_url)+'</a></span></label>' +
+      '<button class="icon-btn danger" data-remove-membership="'+escapeHtml(c.id)+'" title="Remove" aria-label="Remove membership channel">✕</button>' +
+    '</div>'
+  ).join('') : '<div class="empty" style="padding:1.5rem"><p style="margin:0;color:var(--muted)">No membership channels added yet. Add channels below to require users to join them.</p></div>';
+  const activeCount = channels.filter(c => c.active !== false).length;
+  $('#app').innerHTML =
+    '<div class="content-grid">' +
+      '<section class="card"><div class="card-header"><h2 class="card-title">Add Membership Channel</h2></div><div class="card-body">' +
+        '<div class="form-group"><label for="membershipChannelId">Channel ID or @username</label><input type="text" id="membershipChannelId" placeholder="-1001234567890 or @channel" autocomplete="off"></div>' +
+        '<div class="form-row"><div class="form-group"><label for="membershipChannelTitle">Label (optional)</label><input type="text" id="membershipChannelTitle" placeholder="My channel" autocomplete="off"></div><div class="form-group"><label for="membershipJoinUrl">Join link (optional)</label><input type="text" id="membershipJoinUrl" placeholder="https://t.me/+InviteLink" autocomplete="off"></div></div>' +
+        '<p style="margin:0 0 1rem;color:var(--muted);font-size:.8rem">The bot must be an administrator of this channel so it can verify membership. Public channels get a join link automatically; private channels can use an invite link or let the bot create one. The setup channel cannot be added here.</p>' +
+        '<button class="primary" id="addMembershipChannelBtn">Add Channel</button>' +
+      '</div></section>' +
+      '<section class="card"><div class="card-header"><div><h2 class="card-title">Required Channels</h2><p class="card-subtitle">'+activeCount+' selected. Users must join every checked channel before they can use the bot. Unchecked channels stay saved but are not required.</p></div></div><div class="card-body" id="membershipChannelList">'+rows+'</div><div class="card-footer"><button class="primary" id="saveMembershipSelectionBtn">Save Selection</button></div></section>' +
+    '</div>';
+  $('#addMembershipChannelBtn').addEventListener('click', async () => {
+    const channelId = $('#membershipChannelId').value.trim();
+    if(!channelId) return showToast('Enter a channel ID or @username', 'error');
+    const title = $('#membershipChannelTitle').value.trim();
+    const join_url = $('#membershipJoinUrl').value.trim();
+    const btn = $('#addMembershipChannelBtn'); btn.disabled = true; btn.textContent = 'Adding...';
+    const res = await api('add-membership-channel', { method: 'POST', body: JSON.stringify({ channel_id: channelId, title, join_url }) });
+    if(res && res.success){ showToast('Membership channel added', 'success'); return loadMembership(); }
+    btn.disabled = false; btn.textContent = 'Add Channel';
+  });
+  $('#saveMembershipSelectionBtn').addEventListener('click', async () => {
+    const list = $$('[data-membership-active]').map(i => ({ id: i.dataset.membershipActive, active: i.checked }));
+    const btn = $('#saveMembershipSelectionBtn'); btn.disabled = true; btn.textContent = 'Saving...';
+    const res = await api('save-membership-channels', { method: 'POST', body: JSON.stringify({ channels: list }) });
+    btn.disabled = false; btn.textContent = 'Save Selection';
+    if(res && res.success){ showToast('Membership selection saved', 'success'); loadMembership(); }
+  });
+  $$('[data-remove-membership]').forEach(btn => btn.addEventListener('click', async () => {
+    if(!confirm('Remove this channel from membership checks?')) return;
+    const res = await api('remove-membership-channel', { method: 'POST', body: JSON.stringify({ id: btn.dataset.removeMembership }) });
+    if(res && res.success){ showToast('Membership channel removed', 'success'); loadMembership(); }
+  }));
 }
 
 let modalsBound = false;
