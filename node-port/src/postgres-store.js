@@ -7,6 +7,7 @@ export class PostgresStore {
   async init() {
     await this.pool.query('CREATE TABLE IF NOT EXISTS bot_state (id integer PRIMARY KEY CHECK (id = 1), data jsonb NOT NULL)');
     await this.pool.query('INSERT INTO bot_state (id, data) VALUES (1, $1::jsonb) ON CONFLICT (id) DO NOTHING', [JSON.stringify(initialState())]);
+    await this.pool.query('CREATE TABLE IF NOT EXISTS thumb_blobs (id text PRIMARY KEY, mime text NOT NULL, data bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now())');
     // One-time scrub: legacy videoMeta entries may contain tokenized Telegram file URLs.
     await this.transaction(s => {
       if (!s.videoMeta) return;
@@ -17,6 +18,14 @@ export class PostgresStore {
     });
     await this.snapshot();
     return this;
+  }
+  async putBlob(id, mime, data) {
+    await this.pool.query('INSERT INTO thumb_blobs (id, mime, data) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET mime = EXCLUDED.mime, data = EXCLUDED.data', [id, mime, data]);
+  }
+  async getBlob(id) {
+    const result = await this.pool.query('SELECT mime, data FROM thumb_blobs WHERE id = $1', [id]);
+    const row = result.rows[0];
+    return row ? { mime: row.mime, data: row.data } : null;
   }
   async snapshot() {
     const result = await this.pool.query('SELECT data FROM bot_state WHERE id = 1');
