@@ -518,27 +518,25 @@ async function loadUsers(){
       : u.membership_ok === false
         ? '<span class="badge badge-danger">Not joined</span>'
         : '<span class="badge badge-neutral">Unknown</span>';
-    const memberDetail = u.membership_checked_at ? '<div class="card-subtitle">Checked '+formatRelative(u.membership_checked_at)+'</div>' : '';
-    const progress = u.has_progress
-      ? '<span class="badge badge-neutral">'+u.progress+' / '+u.total_videos+'</span><div style="display:flex;align-items:center;gap:.5rem;margin-top:.35rem"><div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:'+u.percentage+'%;height:100%;background:var(--accent);border-radius:3px;transition:width .3s ease"></div></div><span style="font-weight:600;min-width:40px">'+u.percentage+'%</span></div>'
-      : '<span style="color:var(--muted)">—</span>';
+    const memberDetail = u.membership_checked_at ? ' · checked '+formatRelative(u.membership_checked_at) : '';
+    const activity = '<strong>'+Number(u.requests||0)+'</strong> delivered' +
+      (u.has_progress
+        ? '<div style="display:flex;align-items:center;gap:.5rem;margin-top:.35rem"><span class="badge badge-neutral">'+u.progress+' / '+u.total_videos+'</span><div style="flex:1;height:6px;background:var(--border);border-radius:3px;overflow:hidden"><div style="width:'+u.percentage+'%;height:100%;background:var(--accent);border-radius:3px;transition:width .3s ease"></div></div><span style="font-weight:600;min-width:40px">'+u.percentage+'%</span></div>'
+        : '');
     const reset = u.has_progress
       ? '<button class="icon-btn danger" data-reset="'+escapeHtml(u.id)+'" title="Reset progress" aria-label="Reset user progress"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-9 9z"/><path d="M3 9v6h6"/></svg></button>'
       : '';
     return '<tr>' +
-      '<td><div style="display:flex;flex-direction:column;gap:.2rem"><strong>'+name+'</strong>'+username+'<code style="width:fit-content;font-size:.72rem">'+escapeHtml(u.id)+'</code></div></td>' +
-      '<td><span class="badge '+info.badge+'">'+info.label+'</span><div class="card-subtitle">'+escapeHtml(info.detail)+'</div></td>' +
-      '<td><strong>'+Number(u.requests||0)+'</strong></td>' +
-      '<td>'+progress+'</td>' +
-      '<td>'+member+memberDetail+'</td>' +
-      '<td>'+(u.last_seen ? formatRelative(u.last_seen) : '—')+'</td>' +
+      '<td><div style="display:flex;flex-direction:column;gap:.2rem"><strong>'+name+'</strong>'+username+'<code style="width:fit-content;font-size:.72rem">'+escapeHtml(u.id)+'</code><div class="card-subtitle">Last seen: '+(u.last_seen ? formatRelative(u.last_seen) : '—')+'</div></div></td>' +
+      '<td><span class="badge '+info.badge+'">'+info.label+'</span><div class="card-subtitle">'+escapeHtml(info.detail)+'</div><div class="card-subtitle" style="margin-top:.35rem">Membership: '+member+escapeHtml(memberDetail)+'</div></td>' +
+      '<td>'+activity+'</td>' +
       '<td>'+reset+'</td>' +
       '</tr>';
   }).join('');
   $('#app').innerHTML =
     '<div class="card"><div class="card-header"><div><h2 class="card-title">Users</h2><p class="card-subtitle">'+escapeHtml(subtitle)+'</p></div></div>' +
     '<div class="card-body" style="padding:0">'+
-    (rows ? '<div class="data-table-container"><table style="min-width:980px"><thead><tr><th>User</th><th>Access / Quota</th><th>Delivered</th><th>Progress</th><th>Membership</th><th>Last Seen</th><th style="width:60px"></th></tr></thead><tbody id="usersTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">👥</div><h3 style="margin:0 0 .5rem">No users yet</h3><p style="margin:0;color:var(--muted)">Users appear here after they message the bot or open a video link.</p></div>')+
+    (rows ? '<div class="data-table-container"><table><thead><tr><th>User</th><th>Access / Quota</th><th>Activity</th><th style="width:60px"></th></tr></thead><tbody id="usersTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">👥</div><h3 style="margin:0 0 .5rem">No users yet</h3><p style="margin:0;color:var(--muted)">Users appear here after they message the bot or open a video link.</p></div>')+
     '</div></div>';
   const pag = renderPagination(data.total||0, loadUsers);
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
