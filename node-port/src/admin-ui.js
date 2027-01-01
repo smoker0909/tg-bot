@@ -613,6 +613,11 @@ async function loadMembership(){
         '<button class="primary" id="addMembershipChannelBtn">Add Channel</button>' +
       '</div></section>' +
       '<section class="card"><div class="card-header"><div><h2 class="card-title">Required Channels</h2><p class="card-subtitle">'+activeCount+' selected. Users must join every checked channel before they can use the bot. Unchecked channels stay saved but are not required.</p></div></div><div class="card-body" id="membershipChannelList">'+rows+'</div><div class="card-footer"><button class="primary" id="saveMembershipSelectionBtn">Save Selection</button></div></section>' +
+      '<section class="card"><div class="card-header"><div><h2 class="card-title">Test Membership</h2><p class="card-subtitle">Check whether a Telegram user ID is a member of every selected channel.</p></div></div><div class="card-body">' +
+        '<div class="form-group"><label for="testMembershipUserId">Telegram user ID</label><input type="text" id="testMembershipUserId" placeholder="123456789" autocomplete="off"></div>' +
+        '<button class="ghost" id="testMembershipBtn">Check Membership</button>' +
+        '<p id="testMembershipResult" class="card-subtitle" style="margin-top:.75rem"></p>' +
+      '</div></section>' +
     '</div>';
   $('#addMembershipChannelBtn').addEventListener('click', async () => {
     const channelId = $('#membershipChannelId').value.trim();
@@ -636,6 +641,18 @@ async function loadMembership(){
     const res = await api('remove-membership-channel', { method: 'POST', body: JSON.stringify({ id: btn.dataset.removeMembership }) });
     if(res && res.success){ showToast('Membership channel removed', 'success'); loadMembership(); }
   }));
+  $('#testMembershipBtn')?.addEventListener('click', async () => {
+    const userId = $('#testMembershipUserId').value.trim();
+    if(!/^[1-9]\d{0,19}$/.test(userId)) return showToast('Enter a numeric Telegram user ID', 'error');
+    const btn = $('#testMembershipBtn'); btn.disabled = true; btn.textContent = 'Checking...';
+    const res = await api('membership-check?user_id='+encodeURIComponent(userId));
+    btn.disabled = false; btn.textContent = 'Check Membership';
+    const out = $('#testMembershipResult');
+    if(!res){ if(out) out.textContent = ''; return; }
+    out.textContent = res.ok
+      ? '✅ User '+res.user_id+' is a member of all required channels.'
+      : '❌ User '+res.user_id+' is missing: '+res.missing.map(c => c.title || c.id).join(', ');
+  });
 }
 
 let modalsBound = false;
