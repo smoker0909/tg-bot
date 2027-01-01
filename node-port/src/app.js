@@ -182,6 +182,40 @@ export class App {
     }
     s.users[user] = next;
   }
+  async deleteUserData(user, reason = 'left') {
+    if (!/^\d{1,20}$/.test(user)) return false;
+    return this.store.transaction(s => {
+      let changed = false;
+      for (const group of ['users','progress','requests','verification','premium','playAccess','supportLinks','pending']) {
+        if (s[group] && Object.hasOwn(s[group], user)) { delete s[group][user]; changed = true; }
+      }
+      const rateKey = `play_${user}`;
+      if (s.rates && Object.hasOwn(s.rates, rateKey)) { delete s.rates[rateKey]; changed = true; }
+      if (Array.isArray(s.queue)) {
+        const before = s.queue.length;
+        s.queue = s.queue.filter(item => String(item?.chat_id ?? '') !== user);
+        if (s.queue.length !== before) changed = true;
+      }
+      if (Array.isArray(s.tickets)) {
+        const before = s.tickets.length;
+        s.tickets = s.tickets.filter(ticket => String(ticket?.verified_telegram_id ?? '') !== user && String(ticket?.telegram_id ?? '') !== user);
+        if (s.tickets.length !== before) changed = true;
+      }
+      if (Array.isArray(s.broadcasts)) {
+        for (const broadcast of s.broadcasts) {
+          if (!Array.isArray(broadcast.recipients)) continue;
+          const before = broadcast.recipients.length;
+          broadcast.recipients = broadcast.recipients.filter(recipient => String(recipient?.user ?? '') !== user);
+          if (broadcast.recipients.length !== before) changed = true;
+        }
+      }
+      if (changed) {
+        s.logs.push({ timestamp: new Date(this.clock()).toISOString(), type: 'info', message: `Deleted user data for ${user} (${reason}).` });
+        s.logs = s.logs.slice(-1000);
+      }
+      return changed;
+    });
+  }
   mediaChannelIds(s) {
     const ids = new Set();
     for (const c of s.channels || []) if (c && c.id) ids.add(String(c.id));
@@ -507,7 +541,27 @@ export class App {
     }
     return this.handleRegularUpdate({ ...update, __playVideo: videoId, __playToken: rawToken });
   }
+  async handleMyChatMember(member) {
+    const chat = member?.chat;
+    const user = String(chat?.id ?? '');
+    if (chat?.type !== 'private' || !/^\d{1,20}$/.test(user)) return false;
+    if (!['left','kicked'].includes(member?.new_chat_member?.status)) return false;
+    return this.withUser(user, () => this.deleteUserData(user, 'left the bot'));
+  }
+  async handleChatMember(member) {
+    const chatId = String(member?.chat?.id ?? '');
+    const target = member?.new_chat_member;
+    const user = String(target?.user?.id ?? '');
+    if (!/^-?[1-9]\d{0,19}$/.test(chatId) || !/^\d{1,20}$/.test(user)) return false;
+    if (target?.user?.is_bot || !['left','kicked'].includes(target?.status)) return false;
+    const state = await this.store.snapshot();
+    if (!this.requiredMembershipChannels(state).some(channel => String(channel.id) === chatId)) return false;
+    return this.withUser(user, () => this.deleteUserData(user, 'left a required channel'));
+  }
   async handleUpdate(update) {
+    // Remove stored user data when a user blocks the bot or leaves a required channel.
+    if (update.my_chat_member) return this.handleMyChatMember(update.my_chat_member);
+    if (update.chat_member) return this.handleChatMember(update.chat_member);
     // Handle channel posts: video ingestion from main or media channels
     const post = update.channel_post;
     if (post?.chat?.id && (post.video || post.document?.mime_type === 'video/mp4')) {
