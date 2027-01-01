@@ -5,6 +5,7 @@ import { legacyStats, readActions, writeActions, readAdminAction, performAdminAc
 import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
 import { renderTextThumbnail } from './thumbnails.js';
+import { performSupportMiniAction } from './support-mini-app.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 class RequestError extends Error {
@@ -100,6 +101,13 @@ export function createServer(app, config) {
         return html(res, ok ? 200 : 403, 'Premium', ok
           ? renderMessagePage({ title: 'Premium', heading: 'Premium access active', message: `Welcome ${esc(p.user_name)}. Expires ${esc(new Date(p.expires_at).toISOString())}.`, ok: true })
           : renderMessagePage({ title: 'Premium', heading: 'Invalid or expired link', message: 'Request a new link in the bot.', ok: false, linkUrl: `https://t.me/${esc(config.botUsername)}` }));
+      }
+      if (config.supportMiniAppName && url.pathname === '/internal/telegram-support' && req.method === 'POST') {
+        const [status, result] = await performSupportMiniAction(app, await readBody(req, 16384));
+        return json(res, status, result);
+      }
+      if (config.supportMiniAppName && url.pathname === '/support') {
+        return json(res, 410, { error: 'Open Support inside the Telegram bot.' });
       }
       if (url.pathname === '/support' && req.method === 'GET') {
         const sel = (name, options, current) => `<select name="${name}">${options.map(o => `<option value="${o}"${o === current ? ' selected' : ''}>${o.replace(/_/g, ' ')}</option>`).join('')}</select>`;
