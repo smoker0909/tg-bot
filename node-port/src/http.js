@@ -212,12 +212,9 @@ export function createServer(app, config) {
           if (action === 'set-video-thumbnail') {
             const id = b.video_id;
             const thumb = typeof b.thumb === 'string' ? b.thumb.trim().slice(0, 1024) : '';
-            const updated = thumb && await app.store.transaction(s => {
-              if (!s.videos.includes(id)) return false;
-              s.videoMeta[id] = { ...s.videoMeta[id], thumb };
-              return true;
-            });
-            return updated ? json(res, 200, { success: true }) : json(res, 400, { error: 'Video or thumbnail not found' });
+            const posts = await app.updateVideoThumbnail(id, thumb);
+            if (!posts) return json(res, 400, { error: 'Video or thumbnail not found' });
+            return json(res, 200, { success: true, posts });
           }
           if (action === 'thumb-upload' || action === 'thumb-text') {
             const base = String(config.baseUrl || '').replace(/\/+$/, '');
