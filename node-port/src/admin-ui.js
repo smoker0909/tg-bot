@@ -424,7 +424,7 @@ async function loadVideos(){
     $('#postVideoTitle').textContent = editOnly ? 'Edit thumbnail' : 'Post Video to Channels';
     $('#postVideoTargets').hidden = editOnly;
     $('#confirmPostVideo').hidden = editOnly;
-    $('#postVideoThumbStatus').textContent = item?.thumb ? 'A thumbnail is already set. Save to replace it for future posts.' : 'No thumbnail set. Choose an image or enter text.';
+    $('#postVideoThumbStatus').textContent = item?.thumb ? 'A thumbnail is already set. Saving updates future posts and every existing channel post for this video.' : 'No thumbnail set. Choose an image or enter text.';
     const posted = (item && item.posts || []).map(p => p.channel_id);
     $('#postVideoChannels').innerHTML = channelCheckboxes(channels, posted);
     $('#postVideoModal').style.display = 'flex';
@@ -434,9 +434,9 @@ async function loadVideos(){
   const hasThumbnailInput = () => !!($('#postVideoThumbText').value.trim() || $('#postVideoThumbFile').files?.[0]);
   const saveThumbnail = async videoId => {
     const thumb = await thumbnailFromInputs('#postVideoThumbText', '#postVideoThumbFile');
-    if(!thumb) return false;
+    if(!thumb) return null;
     const result = await api('set-video-thumbnail', { method: 'POST', body: JSON.stringify({ video_id: videoId, thumb }) });
-    return !!result?.success;
+    return result?.success ? result : null;
   };
   $('#saveVideoThumbnail').onclick = async () => {
     const btn = $('#saveVideoThumbnail'), videoId = postVideoId;
@@ -444,9 +444,14 @@ async function loadVideos(){
     if(!hasThumbnailInput()) return showToast('Choose an image or enter thumbnail text.', 'error');
     btn.disabled = true;
     try {
-      if(await saveThumbnail(videoId)){
+      const result = await saveThumbnail(videoId);
+      if(result){
         $('#postVideoModal').style.display = 'none';
-        showToast('Thumbnail saved', 'success');
+        const p = result.posts || {};
+        const changed = (p.updated || 0) + (p.reposted || 0);
+        if(p.failed) showToast('Thumbnail saved. '+changed+' channel post(s) updated, '+p.failed+' failed.', 'warning');
+        else if(changed) showToast('Thumbnail saved and '+changed+' channel post(s) updated', 'success');
+        else showToast('Thumbnail saved', 'success');
         await loadVideos();
       }
     } catch { showToast('Could not save thumbnail. Try again.', 'error'); }
