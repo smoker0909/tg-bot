@@ -588,6 +588,52 @@ test('failed video delivery does not consume a free demo video', async t => {
   assert.match(f.calls.filter(c => c.method === 'sendMessage').at(-1).args.text, /3 free demo videos are complete/i);
 });
 
+test('admin can clear the entire video library only with confirmation and a current revision', async t => {
+  const f = await fixture(t);
+  f.config.channelId = '-100123456';
+  await f.store.transaction(s => {
+    s.videos = ['setup-video', 'older-video'];
+    s.videoMeta['setup-video'] = { source_channel: f.config.channelId, thumb: 'photo-id' };
+    s.playLinks.link = { video_id: 'older-video', expires_at: 1800000000000 };
+    s.progress['1'] = 1;
+    s.requests['1'] = 8;
+    s.playAccess['1'] = { free_used: 2 };
+  });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(base + '/admin/login', {
+    method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ username: f.config.adminUsername, password: f.config.adminPassword })
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const get = async resource => (await fetch(`${base}/admin/api?resource=${resource}`, { headers: { cookie } })).json();
+  const { csrf } = await get('csrf');
+  const videos = await get('videos&source=setup');
+  assert.equal(videos.total, 1);
+  assert.equal(videos.library_total, 2);
+  const remove = (confirmation, library_revision, csrfValue = csrf) => fetch(base + '/admin/delete-all-videos', {
+    method: 'POST', headers: { cookie, 'x-csrf-token': csrfValue, 'content-type': 'application/json' },
+    body: JSON.stringify({ confirmation, library_revision })
+  });
+  assert.equal((await remove('DELETE ALL', videos.library_revision, 'invalid')).status, 403);
+  assert.equal((await remove('delete', videos.library_revision)).status, 400);
+  await f.store.transaction(s => { s.videos[0] = 'replacement-video'; });
+  assert.equal((await remove('DELETE ALL', videos.library_revision)).status, 409);
+  assert.deepEqual((await f.store.snapshot()).videos, ['replacement-video', 'older-video']);
+  const current = await get('videos');
+  const response = await remove('DELETE ALL', current.library_revision);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, deleted: 2 });
+  const state = await f.store.snapshot();
+  for (const group of ['videos', 'videoMeta', 'playLinks', 'progress']) assert.equal(Object.keys(state[group]).length, 0);
+  assert.equal(state.requests['1'], 8);
+  assert.equal(state.playAccess['1'].free_used, 2);
+  assert.equal((await remove('DELETE ALL', current.library_revision)).status, 409);
+  assert.ok(!f.calls.some(call => call.method === 'deleteMessage'));
+});
+
 test('admin can immediately delete only users still pending deletion after confirmation', async t => {
   const f = await fixture(t);
   await f.store.transaction(s => {
