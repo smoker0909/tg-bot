@@ -10,6 +10,7 @@ export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
 export const USER_DELETE_GRACE_MS = 24 * 60 * 60 * 1000;
 export const WEBHOOK_ALLOWED_UPDATES = ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request'];
 export const videoLibraryRevision = videos => createHash('sha256').update(JSON.stringify(videos)).digest('hex');
+export const channelPostRevision = posts => videoLibraryRevision(posts.map(p => [p.id, p.message_id]));
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
 const activeMember = member => ['creator','administrator','member'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member === true);
 const leftMember = member => ['left','kicked'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member !== true);
@@ -604,13 +605,44 @@ export class App {
       const deleted = s.videos.length;
       if (!deleted) return 0;
       s.videos = [];
-      for (const key of ['videoMeta', 'videoLinks', 'playLinks', 'channelPosts', 'controlPosts', 'activeMessages', 'progress']) s[key] = {};
+      for (const key of ['videoMeta', 'videoLinks', 'playLinks', 'controlPosts', 'activeMessages', 'progress']) s[key] = {};
       s.activeVideo = '';
       delete s.videoCheck;
       for (const [user, pending] of Object.entries(s.pending || {})) {
         if (pending?.type === 'set_thumb') delete s.pending[user];
       }
       return deleted;
+    }));
+  }
+  async deleteAllChannelPosts(channelId, expectedRevision) {
+    const state = await this.store.snapshot();
+    const channel = state.channels.find(c => String(c.id) === channelId);
+    if (!channel || this.isSetupChannel(channelId, channel.username)) return { error: 'Select a media channel.' };
+    let telegramId = channelId;
+    // Resolve aliases before deleting anything, so the source channel is excluded even if saved by another name.
+    if (channelId.startsWith('@') || String(this.config.channelId).startsWith('@')) {
+      const chat = await this.telegram.call('getChat', { chat_id: channelId });
+      if (!chat?.id || this.isSetupChannel(chat.id, chat.username)) return { error: 'Select a media channel.' };
+      telegramId = String(chat.id);
+    }
+    return this.withLibrary(() => this.store.transaction(s => {
+      if (!s.channels.some(c => String(c.id) === channelId)) return { error: 'Media channel no longer exists.' };
+      const posts = s.channelPosts[channelId] || [];
+      if (channelPostRevision(posts) !== expectedRevision) return { stale: true };
+      const messageIds = new Set(posts.map(post => Number(post.message_id)).filter(id => Number.isSafeInteger(id) && id > 0));
+      const tokens = new Set(posts.map(post => post.token).filter(Boolean));
+      const now = this.clock();
+      for (const messageId of messageIds) {
+        s.queue.push({
+          id: token(), chat_id: telegramId, channel_id: channelId, message_id: messageId,
+          delete_time: now, type: 'media_post', attempts: 0
+        });
+      }
+      for (const [key, link] of Object.entries(s.playLinks)) {
+        if (String(link.channel_id) === channelId || tokens.has(key)) delete s.playLinks[key];
+      }
+      delete s.channelPosts[channelId];
+      return { scheduled: messageIds.size };
     }));
   }
   async handleControlCallback(cb, user) {
@@ -1083,19 +1115,28 @@ export class App {
     await this.store.transaction(state => { state.videoCheck = { checked_at: new Date(this.clock()).toISOString(), results }; });
     return results;
   }
-  async processQueue(limit = Infinity, budgetMs = Infinity) {
+  async processQueue(limit = Infinity, budgetMs = Infinity, include = () => true) {
     const deadline = Date.now() + budgetMs;
     const state = await this.store.snapshot();
     const now = this.clock();
     let deleted = 0;
-    for (const item of state.queue.filter(x => x.delete_time <= now).sort((a, b) => a.delete_time - b.delete_time).slice(0, limit)) {
+    for (const item of state.queue.filter(x => !x.blocked && x.delete_time <= now && include(x)).sort((a, b) => a.delete_time - b.delete_time).slice(0, limit)) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       try {
         await this.telegram.call('deleteMessage', { chat_id: item.chat_id, message_id: item.message_id }, Math.min(15000, remaining));
       } catch (error) {
         if (!/message to delete not found/i.test(error?.message || '')) {
-          await this.store.transaction(s => { const q = s.queue.find(x => x.id === item.id); if (q) { q.attempts++; q.delete_time = this.clock() + Math.min(3600000, 60000 * 2 ** Math.min(q.attempts, 5)); } });
+          await this.store.transaction(s => {
+            const job = s.queue.find(x => x.id === item.id);
+            if (!job) return;
+            job.attempts++;
+            if (job.type === 'media_post' && /message can(?:'t|not) be deleted/i.test(error?.message || '')) {
+              job.blocked = true;
+            } else {
+              job.delete_time = this.clock() + Math.min(3600000, 60000 * 2 ** Math.min(job.attempts, 5));
+            }
+          });
           continue;
         }
       }
