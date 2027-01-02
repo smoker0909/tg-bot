@@ -434,7 +434,7 @@ export function createServer(app, config) {
             const postsByVideo = new Map(videos.map(id => [id, []]));
             for (const [channelId, list] of Object.entries(s.channelPosts || {})) {
               for (const p of list || []) {
-                postsByVideo.get(p.video_id)?.push({ channel_id: channelId, message_id: p.message_id, link: p.link, posted_at: p.posted_at });
+                postsByVideo.get(p.video_id)?.push({ channel_id: channelId, message_id: p.message_id, link: p.link, posted_at: p.posted_at, has_thumbnail: p.has_thumbnail === true });
               }
             }
             const items = videos.map(file_id => ({
@@ -442,6 +442,7 @@ export function createServer(app, config) {
               thumb: s.videoMeta?.[file_id]?.thumb || '',
               caption: s.videoMeta?.[file_id]?.caption || '',
               added_at: s.videoMeta?.[file_id]?.added_at || null,
+              has_posted_thumbnail: postsByVideo.get(file_id).some(post => post.has_thumbnail),
               posts: postsByVideo.get(file_id)
             }));
             const checked = s.videoCheck;
