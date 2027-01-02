@@ -451,12 +451,13 @@ export class App {
         const reply_markup = videoButton(botUrl);
         let msg = null;
         if (meta.thumb) msg = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, reply_markup }).catch(() => null);
+        const hasThumbnail = Boolean(msg);
         if (!msg) msg = await this.telegram.call('sendMessage', { chat_id: channelId, text: caption, reply_markup });
         const saved = await this.store.transaction(st => {
           if (!st.videos.includes(videoId)) return false;
           st.playLinks[linkToken] = { video_id: videoId, channel_id: channelId, created_at: new Date(this.clock()).toISOString(), expires_at: this.clock() + 30 * 86400000 };
           if (!Array.isArray(st.channelPosts[channelId])) st.channelPosts[channelId] = [];
-          st.channelPosts[channelId].push({ id: token().slice(0, 12), video_id: videoId, message_id: msg.message_id, link: botUrl, token: linkToken, posted_at: new Date(this.clock()).toISOString() });
+          st.channelPosts[channelId].push({ id: token().slice(0, 12), video_id: videoId, message_id: msg.message_id, has_thumbnail: hasThumbnail, link: botUrl, token: linkToken, posted_at: new Date(this.clock()).toISOString() });
           return true;
         });
         if (!saved) {
@@ -534,6 +535,7 @@ export class App {
         if (!post || post.video_id !== videoId || !post.token || !post.message_id) continue;
         const botUrl = `https://t.me/${this.config.botUsername}?start=play_${post.token}`;
         const reply_markup = videoButton(botUrl);
+        let publishedMessageId = post.message_id;
         try {
           await this.telegram.call('editMessageMedia', {
             chat_id: channelId,
@@ -544,25 +546,36 @@ export class App {
           result.updated++;
         } catch (editError) {
           const editMessage = String(editError?.message || editError);
-          if (/message is not modified/i.test(editMessage)) { result.unchanged++; continue; }
-          if (!/no media in the message/i.test(editMessage)) {
+          if (/message is not modified/i.test(editMessage)) {
+            result.unchanged++;
+          } else if (!/no media in the message/i.test(editMessage)) {
             result.failed++;
             result.errors.push({ channel_id: channelId, message_id: post.message_id, error: editMessage.slice(0, 180) });
             continue;
+          } else {
+            try {
+              const sent = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, reply_markup });
+              publishedMessageId = sent.message_id;
+              result.reposted++;
+            } catch (repostError) {
+              result.failed++;
+              result.errors.push({ channel_id: channelId, message_id: post.message_id, error: String(repostError?.message || repostError).slice(0, 180) });
+              continue;
+            }
           }
-          // Telegram cannot turn a text-only post into a photo in place, so repost it with the same link token and remove the old message.
-          try {
-            const sent = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, reply_markup });
-            await this.store.transaction(st => {
-              const target = (st.channelPosts?.[channelId] || []).find(p => p.id === post.id);
-              if (target) { target.message_id = sent.message_id; target.updated_at = new Date(this.clock()).toISOString(); }
-            });
-            await this.telegram.call('deleteMessage', { chat_id: channelId, message_id: post.message_id }).catch(() => {});
-            result.reposted++;
-          } catch (repostError) {
-            result.failed++;
-            result.errors.push({ channel_id: channelId, message_id: post.message_id, error: String(repostError?.message || repostError).slice(0, 180) });
+        }
+        const saved = await this.store.transaction(st => {
+          const target = (st.channelPosts?.[channelId] || []).find(p => p.id === post.id && p.message_id === post.message_id);
+          if (!target) return false;
+          target.has_thumbnail = true;
+          if (publishedMessageId !== post.message_id) {
+            target.message_id = publishedMessageId;
+            target.updated_at = new Date(this.clock()).toISOString();
           }
+          return true;
+        });
+        if (publishedMessageId !== post.message_id) {
+          await this.telegram.call('deleteMessage', { chat_id: channelId, message_id: saved ? post.message_id : publishedMessageId }).catch(() => {});
         }
       }
     }
