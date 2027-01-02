@@ -290,9 +290,9 @@ export class App {
   membershipMessage(membership) {
     const total = membership.required.length;
     const joinedCount = membership.joined.length;
-    const requestedCount = membership.requested?.length || 0;
+    const requestedCount = membership.requested.length;
     if (!joinedCount && !requestedCount) {
-      return `Channel membership is required.\n\nJoin all ${total} required channel${total === 1 ? '' : 's'} below, then tap Check membership.`;
+      return `Channel membership is required.\n\nJoin or request to join each channel below, then tap Check membership. A recorded request counts immediately.`;
     }
     const lines = [];
     if (joinedCount) {
@@ -300,30 +300,17 @@ export class App {
       lines.push(`You joined ${joinedCount} of ${total} required channel${total === 1 ? '' : 's'}:\n${joined}`);
     }
     if (requestedCount) {
-      const requested = membership.requested.map(c => `- ⏳ ${String(c.title || c.id).slice(0, 80)} (request sent)`).join('\n');
-      lines.push(`\nAwaiting approval for ${requestedCount} channel${requestedCount === 1 ? '' : 's'}:\n${requested}`);
+      const requested = membership.requested.map(c => `- ✅ ${String(c.title || c.id).slice(0, 80)}`).join('\n');
+      lines.push(`Request recorded${requestedCount === 1 ? '' : ' for ' + requestedCount + ' channels'} (counts toward bot access):\n${requested}`);
     }
     const missingCount = membership.missing.length;
     if (missingCount) {
-      lines.push(`\nJoin the remaining ${missingCount} channel${missingCount === 1 ? '' : 's'} below, then tap Check membership.`);
-    } else if (requestedCount) {
-      lines.push('\nAll channels joined or requested. Tap Check membership when approved.');
+      lines.push(`Join the remaining ${missingCount} channel${missingCount === 1 ? '' : 's'} or send a join request, then tap Check membership.`);
     }
-    return `Channel membership is required.\n\n${lines.join('\n')}`;
+    return `Channel membership is required.\n\n${lines.join('\n\n')}`;
   }
-  membershipRows(membership, pendingPlay = '', userId = '') {
-    const rows = membership.missing.map(c => {
-      const isRequested = membership.requested?.some(rc => rc.id === c.id) || false;
-      if (isRequested) {
-        return [{ text: `⏳ ${String(c.title || 'channel').slice(0, 55)} (requested)`, callback_data: 'noop' }];
-      }
-      return [{ text: ('Join ' + String(c.title || 'channel')).slice(0, 60), url: c.join_url }];
-    });
-    if (membership.requested?.length) {
-      for (const c of membership.requested) {
-        rows.push([{ text: `⏳ ${String(c.title || 'channel').slice(0, 55)} (requested)`, callback_data: 'noop' }]);
-      }
-    }
+  membershipRows(membership, pendingPlay = '') {
+    const rows = membership.missing.map(c => [{ text: `↗ ${c.title || 'Open channel'}`.slice(0, 60), url: c.join_url }]);
     rows.push([{ text: '✅ Check membership', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]);
     return rows;
   }
@@ -349,7 +336,7 @@ export class App {
     const pending = state.membershipPending?.[user];
     const pendingPlay = pending && pending.expires_at > this.clock() && /^[a-f0-9]{16,64}$/.test(String(pending.play_token || '')) ? pending.play_token : '';
     if (membership.ok) {
-      return this.send(user, 'Membership verified. You joined all required channels. Tap Continue to proceed.', {
+      return this.send(user, 'Membership verified. All required channels are joined or requested. Tap Continue to proceed.', {
         inline_keyboard: [[{ text: 'Continue', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]]
       }, 10);
     }
@@ -705,10 +692,20 @@ export class App {
     if (!leaving && !joined) return false;
     const newlyJoined = joined && !activeMember(member?.old_chat_member);
     const state = await this.store.snapshot();
-    if (!this.requiredMembershipChannels(state).some(channel => String(channel.id) === chatId)) return false;
+    const channel = this.requiredMembershipChannels(state).find(channel => channel.id === chatId);
+    if (!channel) return false;
     const reasonKey = `channel:${chatId}`;
     return this.withUser(user, async () => {
-      if (leaving) return this.scheduleUserDeletion(user, reasonKey);
+      if (leaving) {
+        await this.store.transaction(s => {
+          const requests = s.membershipRequests?.[user];
+          if (!requests) return;
+          delete requests[chatId];
+          if (channel.username) delete requests[`@${channel.username.toLowerCase()}`];
+          if (!Object.keys(requests).length) delete s.membershipRequests[user];
+        });
+        return this.scheduleUserDeletion(user, reasonKey);
+      }
       const released = await this.store.transaction(s => {
         this.releaseUserDeletionReason(s, user, reasonKey);
         return true;
@@ -720,16 +717,17 @@ export class App {
   async handleChatJoinRequest(request) {
     const chatId = String(request?.chat?.id ?? '');
     const user = String(request?.from?.id ?? '');
-    if (!/^-?[1-9]\d{0,19}$/.test(chatId) || !/^\d{1,20}$/.test(user)) return false;
-    const state = await this.store.snapshot();
-    const channel = this.requiredMembershipChannels(state).find(c => String(c.id) === chatId || (c.username && '@' + c.username.toLowerCase() === chatId));
-    if (!channel) return false;
+    if (request?.from?.is_bot) return false;
+    return this.recordMembershipRequest(user, chatId);
+  }
+  async recordMembershipRequest(user, chatId) {
+    if (!/^-?[1-9]\d{0,19}$/.test(chatId) || !/^[1-9]\d{0,19}$/.test(user)) return false;
     return this.withUser(user, () => this.store.transaction(s => {
-      if (!s.membershipRequests) s.membershipRequests = {};
-      const req = s.membershipRequests[user] || {};
-      req[chatId] = this.clock();
-      if (channel.username) req['@' + channel.username.toLowerCase()] = this.clock();
-      s.membershipRequests[user] = req;
+      if (!this.requiredMembershipChannels(s).some(channel => channel.id === chatId)) return false;
+      this.releaseUserDeletionReason(s, user, `channel:${chatId}`);
+      s.membershipRequests ??= {};
+      s.membershipRequests[user] ??= {};
+      s.membershipRequests[user][chatId] ??= this.clock();
       return true;
     }));
   }
@@ -830,7 +828,16 @@ export class App {
         ? (pendingAction || 'check_membership')
         : action;
       await this.rememberMembershipPending(user, nextPending, pendingPlay);
-      return this.send(chat, this.membershipMessage(membership), { inline_keyboard: this.membershipRows(membership, pendingPlay) }, 10);
+      const text = this.membershipMessage(membership);
+      const reply_markup = { inline_keyboard: this.membershipRows(membership, pendingPlay) };
+      if (action === 'check_membership' && cb?.message?.message_id && String(chat) === user) {
+        try {
+          return await this.telegram.call('editMessageText', { chat_id: chat, message_id: cb.message.message_id, text, reply_markup });
+        } catch (error) {
+          if (/message is not modified/i.test(error.message)) return;
+        }
+      }
+      return this.send(chat, text, reply_markup, 10);
     }
     if (pre.membershipPending?.[user]) await this.store.transaction(s => { delete s.membershipPending?.[user]; });
     if (action === 'check_membership' || action === 'start_verified') action = pendingAction || 'start';
