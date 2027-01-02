@@ -40,6 +40,71 @@ async function fixture(t) {
 }
 const message = (text, id = 1, update = 1) => ({ update_id: update, message: { chat: { id }, from: { id, first_name: 'Tester' }, text } });
 
+test('managed premium delivers one video at a time with its own quota and 36-hour cleanup', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => { s.videos = ['first-video', 'second-video']; });
+  assert.deepEqual(await f.app.setUserAccess('1', 'premium', 3, 48), { notified: true });
+  assert.match(f.calls.at(-1).args.text, /Premium unlocked/);
+  const press = async (action, update_id, message_id) => {
+    f.advance(2000);
+    await f.app.handleUpdate({ update_id, callback_query: { id: String(update_id), data: action, from: { id: 1 }, message: { chat: { id: 1 }, message_id } } });
+  };
+  await press('premium_get', 1);
+  assert.equal(f.calls.filter(c => c.method === 'sendVideo').length, 1);
+  await press('premium_next', 2);
+  const firstMessageId = (await f.store.snapshot()).queue.find(item => item.video_id === 'first-video').message_id;
+  f.failVideo(true);
+  await press('premium_again', 3, firstMessageId);
+  assert.equal((await f.store.snapshot()).premiumPlans['1'].used, 2);
+  f.failVideo(false);
+  await press('premium_again', 4, firstMessageId);
+  await press('premium_next', 5);
+  const videos = f.calls.filter(c => c.method === 'sendVideo');
+  assert.deepEqual(videos.map(c => c.args.video), ['first-video', 'second-video', 'first-video', 'first-video']);
+  assert.deepEqual(videos[0].args.reply_markup.inline_keyboard.flat().map(b => b.callback_data), ['premium_next', 'premium_again', 'support_ticket']);
+  const s = await f.store.snapshot();
+  assert.equal(s.premiumPlans['1'].used, 3);
+  assert.equal(s.playAccess['1'], undefined);
+  assert.equal(s.verification['1'], undefined);
+  assert.ok(s.queue.every(item => item.delete_time - item.delivered_at === 36 * 3600000));
+  assert.equal(f.app.playAccessState(s, '1').reason, 'premium_complete');
+  f.advance(48 * 3600000);
+  assert.equal(f.app.playAccessState(s, '1').reason, 'premium_expired');
+});
+
+test('owner grants and removes unlimited bot access from the authenticated Users API', async t => {
+  const f = await fixture(t);
+  f.config.adminTelegramId = '42';
+  await f.store.transaction(s => { s.videos = ['first-video']; });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(base + '/admin/login', {
+    method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ username: f.config.adminUsername, password: f.config.adminPassword })
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const get = async resource => (await fetch(`${base}/admin/api?resource=${resource}`, { headers: { cookie } })).json();
+  const { csrf } = await get('csrf');
+  const change = (user, action, csrfToken = csrf) => fetch(base + '/admin/user-access', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-csrf-token': csrfToken },
+    body: JSON.stringify({ user, action })
+  });
+  assert.equal((await change('99', 'admin', 'bad')).status, 403);
+  assert.equal((await change('42', 'remove_admin')).status, 400);
+  assert.equal((await change('99', 'admin')).status, 200);
+  const { users } = await get('users');
+  assert.ok(users.find(u => u.id === '42' && u.owner && u.status === 'admin'));
+  assert.ok(users.find(u => u.id === '99' && u.bot_admin && u.status === 'admin'));
+  await f.app.handleUpdate(message('/premium_get', 99, 1));
+  assert.equal(f.calls.filter(c => c.method === 'sendVideo').length, 1);
+  assert.equal((await change('99', 'remove_admin')).status, 200);
+  f.advance(2000);
+  await f.app.handleUpdate(message('/premium_get', 99, 2));
+  assert.equal(f.calls.filter(c => c.method === 'sendVideo').length, 1);
+});
+
 test('bot chat messages and both video formats are deleted 30 minutes after delivery', async t => {
   const f = await fixture(t);
   const thirtyMinutes = 30 * 60 * 1000;
