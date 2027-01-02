@@ -37,7 +37,7 @@ function publicTicket(ticket) {
 export async function performSupportMiniAction(app, body) {
   const user = telegramSupportUser(body.initData, app.config.botToken, app.clock());
   if (!user || user.id !== body.telegramUserId) return [401, { error: 'Reopen Support from the Telegram bot.' }];
-  const admin = user.id === String(app.config.adminTelegramId);
+  const admin = app.isBotAdmin(await app.store.snapshot(), user.id);
   if (!admin) {
     let membership;
     try { membership = await app.checkMembership(user.id); }
