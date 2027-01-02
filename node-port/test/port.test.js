@@ -289,7 +289,7 @@ test('chat join request for required channel marks user as requested and allows 
     date: Math.floor(f.app.clock() / 1000)
   } });
   const callback = data => ({ update_id: ++updateId, callback_query: {
-    id: `cb-${updateId}`, from: { id: 1, first_name: 'Tester' }, message: { chat: { id: 1 } }, data
+    id: `cb-${updateId}`, from: { id: 1, first_name: 'Tester' }, message: { chat: { id: 1 }, message_id: 123 }, data
   } });
   const lastMessage = () => f.calls.filter(c => c.method === 'sendMessage').at(-1);
 
@@ -310,9 +310,13 @@ test('chat join request for required channel marks user as requested and allows 
   // User tries to use bot - blocked, shows requested + missing
   await f.app.handleUpdate(message('/start', 1, ++updateId));
   let last = lastMessage();
-  assert.match(last.args.text, /Awaiting approval for 1 channel/i);
+  assert.match(last.args.text, /Request recorded/i);
   assert.match(last.args.text, /Channel One/);
   assert.match(last.args.text, /Join the remaining 1 channel/i);
+  assert.deepEqual(last.args.reply_markup.inline_keyboard.flat().filter(button => button.url).map(button => button.url), ['https://t.me/two']);
+  await f.app.handleUpdate(callback('check_membership'));
+  assert.equal(lastMessage(), last);
+  assert.ok(f.calls.some(call => call.method === 'editMessageText' && call.args.message_id === 123));
 
   // Request to join Channel Two
   await f.app.handleUpdate(joinRequest(-100702));
@@ -327,9 +331,19 @@ test('chat join request for required channel marks user as requested and allows 
   assert.equal(membership.ok, true);
 
   // User can now proceed
-  await f.app.handleUpdate(message('/start', 1, ++updateId));
+  await f.app.handleUpdate(callback('check_membership'));
   last = lastMessage();
   assert.match(last.args.text, /free demo/i);
+  assert.ok(!f.calls.some(call => call.method === 'approveChatJoinRequest'));
+
+  await f.app.handleUpdate({
+    chat_member: {
+      chat: { id: -100702 },
+      old_chat_member: { status: 'member', user: { id: 1 } },
+      new_chat_member: { status: 'left', user: { id: 1 } }
+    }
+  });
+  assert.deepEqual((await f.app.checkMembership('1')).missing.map(channel => channel.id), ['-100702']);
 });
 
 test('membership check reports joined channels, asks for remaining, and continues pending action after all joined', async t => {
@@ -359,7 +373,7 @@ test('membership check reports joined channels, asks for remaining, and continue
 
   await f.app.handleUpdate(message('/support', 1, ++updateId));
   let last = lastMessage();
-  assert.match(last.args.text, /Join all 2 required channels/i);
+  assert.match(last.args.text, /Join or request to join each channel/i);
   assert.equal(last.args.reply_markup.inline_keyboard.length, 3);
   let s = await f.store.snapshot();
   assert.equal(s.membershipPending['1'].action, 'support');
@@ -927,9 +941,13 @@ test('admin manages multiple membership channels without exposing the setup chan
   last = f.calls.at(-1);
   assert.match(last.args.text, /membership is required/i);
   assert.equal(last.args.reply_markup.inline_keyboard.length, 2);
-  joined.add('-100999');
+  res = await performAdminAction(f.app, 'record_membership_request', { channel_id: '-1006048071326', user_id: '1' });
+  assert.equal(res.success, false);
+  res = await performAdminAction(f.app, 'record_membership_request', { channel_id: '-100999', user_id: '1' });
+  assert.equal(res.success, true);
   await f.app.handleUpdate(message('/start', 1, 3));
   assert.match(f.calls.at(-1).args.text, /Welcome/i);
+  assert.ok(!f.calls.some(call => call.method === 'approveChatJoinRequest'));
 
   res = await performAdminAction(f.app, 'remove_membership_channel', { id: '-100999' });
   assert.equal(res.success, true);
