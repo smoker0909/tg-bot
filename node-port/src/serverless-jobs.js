@@ -1,7 +1,7 @@
 export async function runServerlessJobs(app) {
   return app.store.withLock('cron', async () => {
-    // A small batch avoids serverless execution time limits; the scheduler must repeat.
-    await app.processQueue(2);
+    // Drain due chat messages within a bounded share of the serverless run.
+    await app.processQueue(50, 15000);
     const now = app.clock(), wall = Date.now(), date = new Date(now).toISOString().slice(0,10);
     await app.store.transaction(s => {
       for (const group of ['verification','premium','supportLinks']) for (const [id, v] of Object.entries(s[group])) if (v.expires_at <= now) delete s[group][id];
@@ -29,7 +29,7 @@ export async function runServerlessJobs(app) {
     });
     const s = await app.store.snapshot();
     if (app.config.adminTelegramId && new Date(now).getUTCHours() >= 9 && s.jobs.daily !== date) {
-      await app.telegram.call('sendMessage', { chat_id: app.config.adminTelegramId, text: `Daily statistics: ${s.videos.length} videos, ${Object.keys(s.requests).length} users. Videos delivered today (UTC): ${s.dailyVideos[date] || 0}.` });
+      await app.send(app.config.adminTelegramId, `Daily statistics: ${s.videos.length} videos, ${Object.keys(s.requests).length} users. Videos delivered today (UTC): ${s.dailyVideos[date] || 0}.`, null);
       await app.store.transaction(state => { state.jobs.daily = date; });
     }
     // Self-heal webhook: ensure chat_join_request is in allowed_updates
