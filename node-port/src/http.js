@@ -6,7 +6,7 @@ import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
 import { renderTextThumbnail } from './thumbnails.js';
 import { performSupportMiniAction } from './support-mini-app.js';
-import { FREE_DEMO_VIDEOS, PASS_VIDEO_LIMIT } from './app.js';
+import { FREE_DEMO_VIDEOS, PASS_VIDEO_LIMIT, videoLibraryRevision } from './app.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 const USER_ID = /^\d{1,20}$/;
@@ -277,6 +277,14 @@ export function createServer(app, config) {
           }
           const b = await readBody(req, action === 'thumb-upload' ? 450000 : 65536);
           if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
+          if (action === 'delete-all-videos') {
+            if (b.confirmation !== 'DELETE ALL' || typeof b.library_revision !== 'string' || !/^[a-f0-9]{64}$/.test(b.library_revision)) {
+              return json(res, 400, { error: 'Type DELETE ALL to confirm deletion of the entire video library.' });
+            }
+            const deleted = await app.deleteAllVideos(b.library_revision);
+            if (deleted === null) return json(res, 409, { error: 'The video library changed. Refresh before trying again.' });
+            return json(res, 200, { success: true, deleted });
+          }
           if (action === 'delete-pending-users') {
             if (b.confirmed !== true) return json(res, 400, { error: 'Confirm deletion of all pending users.' });
             const deleted = await app.deletePendingUsers();
@@ -443,7 +451,7 @@ export function createServer(app, config) {
               const results = (checked.results || []).filter(result => allowed.has(result.file_id));
               lastCheck = results.length ? { ...checked, results } : null;
             }
-            return json(res, 200, { videos, items, total: matching.length, page, limit, health: videoHealth(matching), last_check: lastCheck });
+            return json(res, 200, { videos, items, total: matching.length, library_total: s.videos.length, library_revision: videoLibraryRevision(s.videos), page, limit, health: videoHealth(matching), last_check: lastCheck });
           }
           if (resource === 'users') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
