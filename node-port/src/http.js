@@ -282,6 +282,16 @@ export function createServer(app, config) {
             const deleted = await app.deletePendingUsers();
             return json(res, 200, { success: true, deleted });
           }
+          if (action === 'clean-due-chat-messages') {
+            const clean = () => app.processQueue(50, 15000);
+            try {
+              const deleted = app.store.withLock ? await app.store.withLock('cron', clean, { waitMs: 0 }) : await clean();
+              return json(res, 200, { deleted });
+            } catch (error) {
+              if (error?.message === 'Operation busy; retry later') return json(res, 409, { error: 'Chat cleanup is already running. Refresh the dashboard shortly.' });
+              throw error;
+            }
+          }
           if (action === 'set-video-thumbnail') {
             const id = b.video_id;
             const thumb = typeof b.thumb === 'string' ? b.thumb.trim().slice(0, 1024) : '';
@@ -358,7 +368,13 @@ export function createServer(app, config) {
           if (resource === 'stats') {
             const vh = videoHealth(s.videos);
             const userSummary = adminUserEntries(app, s).summary;
-            return json(res, 200, { ...legacyStats(s), total_users: userSummary.total, request_users: Object.keys(s.requests).length, pending_user_deletions: Object.keys(s.deletions || {}).length, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null, user_summary: userSummary });
+            const now = app.clock();
+            const chatMessageDeletions = {
+              queued: s.queue.length,
+              due: s.queue.filter(item => item.delete_time <= now).length,
+              retrying: s.queue.filter(item => item.attempts > 0).length
+            };
+            return json(res, 200, { ...legacyStats(s), total_users: userSummary.total, request_users: Object.keys(s.requests).length, pending_user_deletions: Object.keys(s.deletions || {}).length, chat_message_deletions: chatMessageDeletions, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null, user_summary: userSummary });
           }
           if (resource === 'video-health') {
             const vh = videoHealth(s.videos);
