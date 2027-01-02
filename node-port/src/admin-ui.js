@@ -443,7 +443,8 @@ async function loadVideos(){
   const tabs = '<button class="tab'+(!videoChannelFilter?' active':'')+'" data-tab="">All</button>' + channels.map(c => '<button class="tab'+(videoChannelFilter===c.id?' active':'')+'" data-tab="'+escapeHtml(c.id)+'">'+escapeHtml(c.title||c.id)+'</button>').join('') + '<button class="tab tab-add" id="addChannelTab">+ Add Channel</button>';
   const checkHtml = check ? '<div class="card" style="margin:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
   $('#app').innerHTML =
-    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos from the setup channel • Manage thumbnails or post to media channels</p></div></div>' +
+    '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos from the setup channel • Manage thumbnails or post to media channels</p></div>' +
+      '<button type="button" class="danger" id="deleteAllVideosBtn"'+(data.library_total && data.library_revision ? '' : ' disabled')+'>Delete All Videos</button></div>' +
     '<div class="tabs" id="channelTabs">'+tabs+'</div>' +
     '<div class="card-body" style="padding:0">'+checkHtml+
     (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>Video</th><th>Posted Channels</th><th style="width:150px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">'+(videoChannelFilter?'No videos in this channel':'No videos yet')+'</h3><p style="margin:0;color:var(--muted)">New videos come from the setup channel in Telegram.</p></div>')+
@@ -451,6 +452,24 @@ async function loadVideos(){
   const pag = renderPagination(data.total||0, loadVideos);
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
   setupModals();
+  $('#deleteAllVideosBtn').addEventListener('click', async event => {
+    const confirmation = prompt('Remove all '+data.library_total+' videos from the bot library, including videos on other pages and tabs? Get Video links will stop working. Original Telegram uploads and channel posts will remain. Type DELETE ALL to confirm.');
+    if (confirmation === null) return;
+    if (confirmation !== 'DELETE ALL') return showToast('Type DELETE ALL to confirm.', 'error');
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Deleting…';
+    try {
+      const result = await api('delete-all-videos', { method: 'POST', body: JSON.stringify({ confirmation, library_revision: data.library_revision }) });
+      if (result?.success) showToast('Removed '+result.deleted+' videos from the library.', 'success');
+      if (currentView === 'videos') await loadVideos();
+    } catch {
+      showToast('Could not confirm deletion. Refresh the video library to check.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Delete All Videos';
+    }
+  });
   $$('#channelTabs button[data-tab]').forEach(btn => btn.addEventListener('click', () => { videoChannelFilter = btn.dataset.tab || ''; currentPage = 1; loadVideos(); }));
   $('#addChannelTab')?.addEventListener('click', () => { $('#addChannelModal').style.display = 'flex'; });
   $$('button[data-post], button[data-edit-thumbnail]').forEach(btn => btn.addEventListener('click', () => {
