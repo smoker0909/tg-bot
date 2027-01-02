@@ -547,6 +547,45 @@ test('failed video delivery does not consume a free demo video', async t => {
   assert.match(f.calls.filter(c => c.method === 'sendMessage').at(-1).args.text, /3 free demo videos are complete/i);
 });
 
+test('admin can immediately delete only users still pending deletion after confirmation', async t => {
+  const f = await fixture(t);
+  await f.store.transaction(s => {
+    s.progress = { '1': 2, '2': 3, '3': 4, '4': 5 };
+    s.deletions = { '1': { bot: f.app.clock() }, '2': { 'channel:-100555': f.app.clock() }, '4': { bot: f.app.clock() } };
+    s.queue.push({ id: 'queued-message', chat_id: '3', message_id: 123, delete_time: f.app.clock() + 60000, type: 'message', attempts: 0 });
+  });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(base + '/admin/login', {
+    method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ username: f.config.adminUsername, password: f.config.adminPassword })
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const get = async resource => (await fetch(`${base}/admin/api?resource=${resource}`, { headers: { cookie } })).json();
+  const { csrf } = await get('csrf');
+  const purge = (headers, confirmed) => fetch(base + '/admin/delete-pending-users', {
+    method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({ confirmed })
+  });
+  assert.equal((await get('stats')).pending_user_deletions, 3);
+  assert.equal((await purge({}, true)).status, 303);
+  assert.equal((await purge({ cookie }, true)).status, 403);
+  assert.equal((await purge({ cookie, 'x-csrf-token': csrf }, false)).status, 400);
+  assert.equal((await get('stats')).pending_user_deletions, 3);
+
+  await f.store.transaction(s => f.app.resolveUserDeletion(s, '2', true));
+  const response = await purge({ cookie, 'x-csrf-token': csrf }, true);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, deleted: 2 });
+  const state = await f.store.snapshot();
+  assert.deepEqual(state.progress, { '2': 3, '3': 4 });
+  assert.equal(state.queue[0].id, 'queued-message');
+  assert.equal((await get('stats')).pending_user_deletions, 0);
+  assert.equal((await (await purge({ cookie, 'x-csrf-token': csrf }, true)).json()).deleted, 0);
+});
+
 test('admin users API shows tracked user identity, membership, quota status and delivery stats', async t => {
   const f = await fixture(t);
   const tokens = Array.from({ length: 4 }, (_, i) => (i + 1).toString(16).padStart(32, '0'));
