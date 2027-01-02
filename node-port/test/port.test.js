@@ -40,6 +40,47 @@ async function fixture(t) {
 }
 const message = (text, id = 1, update = 1) => ({ update_id: update, message: { chat: { id }, from: { id, first_name: 'Tester' }, text } });
 
+test('bot chat messages and both video formats are deleted 30 minutes after delivery', async t => {
+  const f = await fixture(t);
+  const thirtyMinutes = 30 * 60 * 1000;
+  const videoToken = 'a'.repeat(32), documentToken = 'b'.repeat(32);
+  await f.store.transaction(s => {
+    s.videos = ['video-file', 'document-file'];
+    s.videoMeta['document-file'] = { media_type: 'document' };
+    s.playLinks[videoToken] = { video_id: 'video-file', expires_at: f.app.clock() + 86400000 };
+    s.playLinks[documentToken] = { video_id: 'document-file', expires_at: f.app.clock() + 86400000 };
+    s.tickets.push({
+      ticket_id: 'T1', name: 'Tester', subject: 'Help', verified_telegram_id: '1',
+      notifications: { user: { recipient: '1', status: 'pending', attempts: 0 } }
+    });
+  });
+  const started = f.app.clock();
+  await f.app.handleUpdate(message('/start', 1, 1));
+  await f.app.handleUpdate(message(`/start play_${videoToken}`, 1, 2));
+  f.advance(3000);
+  await f.app.handleUpdate(message(`/start play_${documentToken}`, 1, 3));
+  await f.app.deliverTicketNotification('T1', 'user');
+  const queued = (await f.store.snapshot()).queue;
+  assert.equal(queued.length, 6);
+  assert.equal(queued.filter(item => item.type === 'video').length, 2);
+  assert.deepEqual(queued.map(item => item.delete_time), [
+    started + thirtyMinutes, started + thirtyMinutes, started + thirtyMinutes,
+    started + thirtyMinutes + 3000, started + thirtyMinutes + 3000, started + thirtyMinutes + 3000
+  ]);
+  await f.app.scheduleUserDeletion('1', 'bot');
+  await f.app.deletePendingUsers();
+  f.advance(thirtyMinutes - 3001);
+  await f.app.processQueue();
+  assert.equal(f.calls.filter(call => call.method === 'deleteMessage').length, 0);
+  f.advance(1);
+  await f.app.processQueue();
+  assert.equal(f.calls.filter(call => call.method === 'deleteMessage').length, 3);
+  f.advance(3000);
+  await f.app.processQueue();
+  assert.equal(f.calls.filter(call => call.method === 'deleteMessage').length, 6);
+  assert.deepEqual((await f.store.snapshot()).queue, []);
+});
+
 test('verification, membership, next, random, reset and premium flows', async t => {
   const f = await fixture(t);
   await f.store.transaction(s => { s.videos = ['file-one', 'file-two']; });
