@@ -129,6 +129,7 @@ test('channel posts hide play links behind a Get Video button', async t => {
   let stored = await f.store.snapshot();
   assert.equal(stored.playLinks[linkToken].video_id, 'video-one');
   assert.equal(stored.channelPosts['-1001'][0].link, button.url);
+  assert.equal(stored.channelPosts['-1001'][0].has_thumbnail, false);
 
   await f.app.publishVideo('video-two', ['-1001']);
   const photo = f.calls.at(-1);
@@ -136,6 +137,16 @@ test('channel posts hide play links behind a Get Video button', async t => {
   assert.equal(photo.args.caption, 'Tap the button below to watch this video.');
   assert.doesNotMatch(photo.args.caption, /t\.me|https?:\/\//);
   assert.equal(photo.args.reply_markup.inline_keyboard[0][0].text, '🎬 Get Video');
+  assert.equal((await f.store.snapshot()).channelPosts['-1001'][1].has_thumbnail, true);
+
+  const callTelegram = f.app.telegram.call.bind(f.app.telegram);
+  f.app.telegram.call = async (method, args) => {
+    if (method === 'sendPhoto') throw Error('Thumbnail could not be sent');
+    return callTelegram(method, args);
+  };
+  await f.app.publishVideo('video-two', ['-1001']);
+  assert.equal((await f.store.snapshot()).channelPosts['-1001'][2].has_thumbnail, false);
+  f.app.telegram.call = callTelegram;
 
   await f.app.handleUpdate({ update_id: 99, message: { chat: { id: 7 }, from: { id: 7, first_name: 'Tester' }, text: `/start play_${linkToken}` } });
   assert.equal(f.calls.find(c => c.method === 'sendVideo').args.video, 'video-one');
@@ -194,6 +205,7 @@ test('editing a video thumbnail updates existing channel posts and replaces text
   assert.equal(s.channelPosts['-1001'][0].message_id, 101);
   assert.equal(s.channelPosts['-1001'][1].message_id, 202);
   assert.equal(s.channelPosts['-1001'][1].token, 'b'.repeat(32));
+  assert.deepEqual(s.channelPosts['-1001'].map(post => post.has_thumbnail), [true, true]);
   assert.equal(await f.app.updateVideoThumbnail('missing-video', 'https://example.invalid/thumb/new'), null);
 });
 
@@ -213,6 +225,8 @@ test('admin thumbnail endpoint syncs channel posts and persists metadata', async
   const cookie = r.headers.get('set-cookie').split(';')[0];
   r = await fetch(base + '/admin', { headers: { cookie } });
   const csrf = /const csrf = "([^"]+)"/.exec(await r.text())[1];
+  const video = async () => (await (await fetch(base + '/admin/api?resource=videos', { headers: { cookie } })).json()).items[0];
+  assert.equal((await video()).has_posted_thumbnail, false);
   f.app.telegram.call = async (method, args) => {
     f.calls.push({ method, args });
     if (method === 'editMessageMedia') return { message_id: args.message_id };
@@ -228,6 +242,7 @@ test('admin thumbnail endpoint syncs channel posts and persists metadata', async
   assert.equal(edit.args.message_id, 101);
   assert.equal(edit.args.media.media, 'https://example.invalid/thumb.png');
   assert.equal((await f.store.snapshot()).videoMeta['video-one'].thumb, 'https://example.invalid/thumb.png');
+  assert.equal((await video()).has_posted_thumbnail, true);
 });
 
 test('failed delivery does not advance; deletion failures remain queued for retry', async t => {
