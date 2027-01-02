@@ -4,6 +4,7 @@ import { renderTextThumbnail } from './thumbnails.js';
 
 const DAY = 86400000;
 const BOT_MESSAGE_LIFETIME_MS = 30 * 60 * 1000;
+const PREMIUM_MESSAGE_LIFETIME_MS = 36 * 60 * 60 * 1000;
 export const FREE_DEMO_VIDEOS = 3;
 export const PASS_VIDEO_LIMIT = 20;
 export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
@@ -18,6 +19,8 @@ const VIDEO_BUTTON_TEXT = '🎬 Get Video';
 const videoCaption = meta => (typeof meta?.caption === 'string' && meta.caption.trim() ? meta.caption.trim() : 'Tap the button below to watch this video.').slice(0, 800);
 const videoButton = url => ({ inline_keyboard: [[{ text: VIDEO_BUTTON_TEXT, url }]] });
 const menu = buttons([[['💬 Support','support_ticket']]]);
+const accessMenu = buttons([[['🎬 Get Videos', 'premium_get']], [['💬 Support', 'support_ticket']]]);
+const deliveryMenu = buttons([[['⏭️ Next Video', 'premium_next'], ['🔁 Get Again', 'premium_again']], [['💬 Support', 'support_ticket']]]);
 
 export class App {
   constructor(store, telegram, shortener, config, clock = Date.now) {
@@ -38,10 +41,44 @@ export class App {
     if (result?.message_id) await this.store.transaction(s => this.queueDeliveredMessage(s, chat, result));
     return result;
   }
-  queueDeliveredMessage(s, chat, result, type = 'message') {
+  queueDeliveredMessage(s, chat, result, type = 'message', videoId) {
     if (!result?.message_id) return;
     const deliveredAt = result.date > 0 ? result.date * 1000 : this.clock();
-    s.queue.push({ id: token(), chat_id: chat, message_id: result.message_id, delivered_at: deliveredAt, delete_time: deliveredAt + BOT_MESSAGE_LIFETIME_MS, type, attempts: 0 });
+    const premium = s.premiumPlans?.[String(chat)]?.expires_at > deliveredAt;
+    s.queue.push({ id: token(), chat_id: chat, message_id: result.message_id, delivered_at: deliveredAt, delete_time: deliveredAt + (premium ? PREMIUM_MESSAGE_LIFETIME_MS : BOT_MESSAGE_LIFETIME_MS), type, attempts: 0, ...(videoId ? { video_id: videoId } : {}) });
+  }
+  isBotAdmin(state, user) {
+    return String(this.config.adminTelegramId || '') === user || state.botAdmins?.[user] === true;
+  }
+  async setUserAccess(user, action, limit, hours) {
+    if (!/^[1-9]\d{0,19}$/.test(user) || user === String(this.config.adminTelegramId)) return null;
+    if (action === 'premium' && (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000000 ||
+      !Number.isSafeInteger(hours) || hours < 1 || hours > 87600)) return null;
+    if (!['premium', 'admin', 'remove_premium', 'remove_admin'].includes(action)) return null;
+    return this.withUser(user, async () => {
+      const plan = await this.store.transaction(s => {
+        s.premiumPlans ??= {};
+        s.botAdmins ??= {};
+        if (action === 'admin') s.botAdmins[user] = true;
+        if (action === 'remove_admin') delete s.botAdmins[user];
+        if (action === 'remove_premium') delete s.premiumPlans[user];
+        if (action === 'premium') {
+          s.premiumPlans[user] = {
+            ...s.premiumPlans[user], limit, used: s.premiumPlans[user]?.used || 0,
+            expires_at: this.clock() + hours * 3600000
+          };
+        }
+        return s.premiumPlans[user];
+      });
+      if (action !== 'premium') return {};
+      try {
+        await this.send(user, this.premiumPlanText(plan, '⭐ Premium unlocked'), accessMenu);
+        return { notified: true };
+      } catch { return { notified: false }; }
+    });
+  }
+  premiumPlanText(plan, heading = '⭐ Your premium plan') {
+    return `${heading}\n\nVideos remaining: ${Math.max(0, plan.limit - plan.used)} of ${plan.limit}\nValid until: ${new Date(plan.expires_at).toISOString().slice(0, 16).replace('T', ' ')} UTC\nBot messages and videos auto-delete after 36 hours.\n\nTap Get Videos to receive one video at a time.`;
   }
   async makeLink(user, name, kind) {
     const raw = token(), now = this.clock();
@@ -58,6 +95,13 @@ export class App {
     return this.makeLink(user, name, 'verification');
   }
   playAccessState(state, user) {
+    if (this.isBotAdmin(state, user)) return { allowed: true, mode: 'admin' };
+    const premium = state.premiumPlans?.[user];
+    if (premium) {
+      if (premium.expires_at <= this.clock()) return { allowed: false, reason: 'premium_expired' };
+      const remaining = premium.limit - premium.used;
+      return remaining > 0 ? { allowed: true, mode: 'premium', remaining } : { allowed: false, reason: 'premium_complete' };
+    }
     const access = state.playAccess?.[user] || {};
     const now = this.clock();
     const freeUsed = Number(access.free_used || 0);
@@ -82,6 +126,7 @@ export class App {
   }
   async verify(user, raw) {
     return this.store.transaction(s => {
+      if (s.premiumPlans?.[user] || this.isBotAdmin(s, user)) return false;
       const now = this.clock(), v = s.verification[user];
       if (!v || v.expires_at <= now || v.verified || v.used_at || !equal(v.token, raw)) return false;
       v.verified = true; v.last_verification = now; v.used_at = now;
@@ -97,7 +142,9 @@ export class App {
     });
   }
   async canVerify(user, raw) {
-    const v = (await this.store.snapshot()).verification[user];
+    const state = await this.store.snapshot();
+    if (state.premiumPlans?.[user] || this.isBotAdmin(state, user)) return false;
+    const v = state.verification[user];
     return !!(v && !v.verified && !v.used_at && v.expires_at > this.clock() && equal(v.token, raw));
   }
   requiredMembershipChannels(state) {
@@ -650,7 +697,7 @@ export class App {
     const s = await this.store.snapshot();
     const control = s.controlPosts?.[controlId];
     const chatId = cb.message?.chat?.id;
-    let allowed = !!(this.config.adminTelegramId && user === String(this.config.adminTelegramId));
+    let allowed = this.isBotAdmin(s, user);
     if (!allowed && chatId) {
       try {
         const m = await this.telegram.call('getChatMember', { chat_id: chatId, user_id: user });
@@ -885,7 +932,7 @@ export class App {
       else if (verificationReplay) { action = 'check_verification'; replayToken = verificationReplay[1]; }
     }
     if (action === 'addchannel' && String(chat) === user) {
-      if (this.config.adminTelegramId && user !== String(this.config.adminTelegramId)) return this.send(chat, 'Not authorized.', null);
+      if (!this.isBotAdmin(pre, user)) return this.send(chat, 'Not authorized.', null);
       const rest = (message?.text || '').trim().replace(/^\/addchannel(@\w+)?\s*/i, '');
       if (!rest) return this.send(chat, 'Usage: /addchannel <channel_id> | <optional title>', null);
       return this.completeAddChannel(user, rest);
@@ -899,13 +946,14 @@ export class App {
         if (pending.action && pending.action !== 'check_membership') pendingAction = pending.action;
       }
     }
+    const isAdmin = this.isBotAdmin(pre, user);
     let membership;
-    try { membership = await this.checkMembership(user); }
+    try { membership = isAdmin ? { ok: true } : await this.checkMembership(user); }
     catch (e) {
       await this.log(`Membership check failed for ${user}: ${String(e?.message || e).slice(0, 180)}`, 'error');
       return this.send(chat, 'Could not check channel membership right now. Please try again in a moment.', null);
     }
-    update.__membershipOk = membership.ok;
+    if (!isAdmin) update.__membershipOk = membership.ok;
     if (!membership.ok) {
       const pendingPlay = replayToken || (/^[a-f0-9]{16,64}$/.test(String(update.__playToken || '')) ? update.__playToken : '');
       const nextPending = action === 'check_membership' || action === 'start_verified'
@@ -943,9 +991,32 @@ export class App {
       if (!entry || entry.expires_at <= this.clock() || !entry.video_id) return this.send(chat, 'This video link is invalid or the video was removed.', null);
       update = { ...update, __playVideo: entry.video_id };
     }
-    let state = await this.store.snapshot();
+    const state = await this.store.snapshot();
+    const access = this.playAccessState(state, user);
+    const managed = access.mode === 'admin' || Boolean(state.premiumPlans?.[user]);
+    const getVideo = ['premium_get', 'premium_next', 'premium_again'].includes(action);
+    if (getVideo && !managed) return this.send(chat, 'This video menu is no longer available. Open a video link from a media channel.');
+    if (managed) {
+      if (String(chat) !== user) return this.send(chat, 'Open a private chat with the bot to use your video access.', null);
+      if (!access.allowed) return this.send(chat, access.reason === 'premium_expired'
+        ? 'Your premium plan has expired. Contact Support to renew.'
+        : 'You’ve used all deliveries in your premium plan. Contact Support to add more.');
+      if (getVideo) {
+        const last = state.premiumPlans?.[user]?.last_video || state.playAccess?.[user]?.last_admin_video;
+        const index = state.videos.indexOf(last);
+        const previous = action === 'premium_again' && state.queue.find(item =>
+          item.type === 'video' && String(item.chat_id) === user && item.message_id === cb?.message?.message_id);
+        const videoId = action === 'premium_again' ? previous?.video_id : state.videos[(index + 1) % state.videos.length];
+        if (action === 'premium_again' && !state.videos.includes(videoId)) return this.send(chat, 'That video is no longer available. Tap Get Videos to continue.', accessMenu);
+        if (!videoId) return this.send(chat, 'No videos are available right now.', accessMenu);
+        update = { ...update, __playVideo: videoId };
+      } else if (!update.__playVideo) {
+        return this.send(chat, access.mode === 'admin'
+          ? '🛡️ Admin access is active. Videos do not require GP Links verification.'
+          : this.premiumPlanText(state.premiumPlans[user]), accessMenu);
+      }
+    }
     if (!update.__playVideo && ['check_verification', 'request_verification', 'verify'].includes(action)) {
-      const access = this.playAccessState(state, user);
       if (access.allowed && access.mode === 'pass') {
         const expires = new Date(access.pass_expires_at).toISOString();
         return this.send(chat, `Verification is active. You have ${access.remaining} video(s) left in this pass, valid until ${expires}.`);
@@ -956,9 +1027,7 @@ export class App {
     // Direct play link from a media channel post: deliver this specific video in private chat.
     if (update.__playVideo) {
       const videoId = update.__playVideo;
-      state = await this.store.snapshot();
       if (!state.videos.includes(videoId)) return this.send(chat, 'This video is no longer available.', null);
-      const access = this.playAccessState(state, user);
       if (!access.allowed) return this.sendVerificationPrompt(chat, user, name, access, pendingPlay);
       const rateKey = `play_${user}`, last = state.rates[rateKey];
       if (last && this.clock() - last < 2000) return this.send(chat, 'Please wait a moment before opening another video link.');
@@ -967,7 +1036,9 @@ export class App {
       try {
         const document = state.videoMeta[videoId]?.media_type === 'document';
         result = await this.telegram.call(document ? 'sendDocument' : 'sendVideo', {
-          chat_id: chat, [document ? 'document' : 'video']: videoId, caption: 'Video delivered!', protect_content: true
+          chat_id: chat, [document ? 'document' : 'video']: videoId,
+          caption: access.mode === 'premium' ? `Video delivered! ${access.remaining - 1} premium deliveries left.` : 'Video delivered!',
+          protect_content: true, ...(managed ? { reply_markup: deliveryMenu } : {})
         });
       } catch (e) {
         await this.log(`Play delivery failed for video ${videoId.slice(0, 24)}: ${String(e?.message || e).slice(0, 180)}`, 'error');
@@ -977,18 +1048,26 @@ export class App {
         s.requests[user] = Number(s.requests[user] || 0) + 1;
         const today = new Date(this.clock()).toISOString().slice(0, 10);
         s.dailyVideos[today] = Number(s.dailyVideos[today] || 0) + 1;
-        this.queueDeliveredMessage(s, chat, result, 'video');
+        this.queueDeliveredMessage(s, chat, result, 'video', managed ? videoId : undefined);
+        if (update.update_id != null) this.rememberUpdate(s, update.update_id);
+        if (access.mode === 'premium') {
+          const plan = s.premiumPlans[user];
+          plan.used++;
+          if (action !== 'premium_again') plan.last_video = videoId;
+          return;
+        }
         if (!s.playAccess) s.playAccess = {};
         const a = s.playAccess[user] || { free_used: 0, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
         if (access.mode === 'free') a.free_used = Math.min(FREE_DEMO_VIDEOS, Number(a.free_used || 0) + 1);
         else if (access.mode === 'pass') a.pass_used = Number(a.pass_used || 0) + 1;
+        else if (access.mode === 'admin' && action !== 'premium_again') a.last_admin_video = videoId;
         s.playAccess[user] = a;
       });
-      return this.send(chat, 'Your video is ready.');
+      if (!managed) return this.send(chat, 'Your video is ready.');
+      return;
     }
     switch (action) {
       case 'start': {
-        const access = this.playAccessState(state, user);
         if (access.allowed && access.mode === 'pass') {
           return this.send(chat, `Welcome, ${name}! Your pass is active: ${access.remaining} video(s) remaining. Open a video link from a media channel to watch it here.`);
         }
