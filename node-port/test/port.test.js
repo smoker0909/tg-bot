@@ -594,6 +594,7 @@ test('admin can immediately delete only users still pending deletion after confi
     s.progress = { '1': 2, '2': 3, '3': 4, '4': 5 };
     s.deletions = { '1': { bot: f.app.clock() }, '2': { 'channel:-100555': f.app.clock() }, '4': { bot: f.app.clock() } };
     s.queue.push({ id: 'queued-message', chat_id: '3', message_id: 123, delete_time: f.app.clock() + 60000, type: 'message', attempts: 0 });
+    s.queue.push({ id: 'due-message', chat_id: '3', message_id: 124, delete_time: f.app.clock(), type: 'video', attempts: 0 });
   });
   const server = createServer(f.app, f.config);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -606,11 +607,19 @@ test('admin can immediately delete only users still pending deletion after confi
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const get = async resource => (await fetch(`${base}/admin/api?resource=${resource}`, { headers: { cookie } })).json();
   const { csrf } = await get('csrf');
+  const cleanChat = (headers) => fetch(base + '/admin/clean-due-chat-messages', {
+    method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', ...headers }, body: '{}'
+  });
   const purge = (headers, confirmed) => fetch(base + '/admin/delete-pending-users', {
     method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify({ confirmed })
   });
-  assert.equal((await get('stats')).pending_user_deletions, 3);
+  const stats = await get('stats');
+  assert.equal(stats.pending_user_deletions, 3);
+  assert.deepEqual(stats.chat_message_deletions, { queued: 2, due: 1, retrying: 0 });
+  assert.equal((await cleanChat({ cookie })).status, 403);
+  assert.deepEqual(await (await cleanChat({ cookie, 'x-csrf-token': csrf })).json(), { deleted: 1 });
+  assert.deepEqual(f.calls.filter(call => call.method === 'deleteMessage').map(call => call.args.message_id), [124]);
   assert.equal((await purge({}, true)).status, 303);
   assert.equal((await purge({ cookie }, true)).status, 403);
   assert.equal((await purge({ cookie, 'x-csrf-token': csrf }, false)).status, 400);
