@@ -428,6 +428,19 @@ async function loadVideos(){
   if(chData && channelFilter && !channels.some(c => c.id === channelFilter)){
     videoChannelFilter = ''; currentPage = 1; return loadVideos();
   }
+  const selectedChannel = channels.find(c => c.id === channelFilter);
+  const cleanup = data.channel_cleanup;
+  const bulkLabel = channelFilter ? 'Delete All Channel Posts' : 'Delete All Videos';
+  const bulkEnabled = channelFilter ? cleanup?.posts : data.library_total && data.library_revision;
+  const blockedPosts = cleanup?.blocked_messages || [];
+  const channelPostUrl = /^-100[0-9]+$/.test(channelFilter)
+    ? 'https://t.me/c/'+channelFilter.slice(4)+'/'
+    : /^@[A-Za-z0-9_]+$/.test(channelFilter) ? 'https://t.me/'+channelFilter.slice(1)+'/' : '';
+  const cleanupStatus = cleanup && (cleanup.pending || blockedPosts.length)
+    ? '<div class="card-footer"><p class="card-subtitle">'+cleanup.pending+' post(s) queued for deletion. '+
+      (blockedPosts.length ? 'Telegram refused '+blockedPosts.length+' post(s). Delete those in Telegram: '+
+        blockedPosts.map(id => channelPostUrl ? '<a href="'+channelPostUrl+escapeHtml(id)+'" target="_blank" rel="noopener">#'+escapeHtml(id)+'</a>' : '#'+escapeHtml(id)).join(', ') : '')+'</p></div>'
+    : '';
   currentPage = data.page;
   const rows = items.map((it, i) => {
     const idx = (currentPage-1)*pageSize + i + 1;
@@ -444,8 +457,9 @@ async function loadVideos(){
   const checkHtml = check ? '<div class="card" style="margin:1rem"><div class="card-header"><h3 class="card-title">Last Sample Check</h3><span class="badge badge-info">'+formatRelative(check.checked_at)+'</span></div><div class="card-body"><p style="color:var(--muted);font-size:.8rem;margin:0 0 .75rem">Failed checks are unknown, not invalid.</p><ul style="margin:0;padding-left:1.25rem">'+check.results.map(r => '<li style="margin:.35rem 0;font-family:var(--font-mono);font-size:.8rem"><code>'+escapeHtml(r.file_id)+'</code>: <span style="color:'+(r.result==='accepted'?'var(--success)':'var(--muted)')+'">'+escapeHtml(r.result)+'</span></li>').join('')+'</ul></div></div>' : '';
   $('#app').innerHTML =
     '<div class="card"><div class="card-header"><div><h2 class="card-title">Video Library</h2><p class="card-subtitle">'+(data.total||0)+' videos from the setup channel • Manage thumbnails or post to media channels</p></div>' +
-      '<button type="button" class="danger" id="deleteAllVideosBtn"'+(data.library_total && data.library_revision ? '' : ' disabled')+'>Delete All Videos</button></div>' +
+      '<button type="button" class="danger" id="deleteAllVideosBtn"'+(bulkEnabled ? '' : ' disabled')+'>'+bulkLabel+'</button></div>' +
     '<div class="tabs" id="channelTabs">'+tabs+'</div>' +
+    cleanupStatus +
     '<div class="card-body" style="padding:0">'+checkHtml+
     (rows ? '<div class="data-table-container"><table><thead><tr><th style="width:50px">#</th><th>Video</th><th>Posted Channels</th><th style="width:150px"></th></tr></thead><tbody id="videosTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">🎬</div><h3 style="margin:0 0 .5rem">'+(videoChannelFilter?'No videos in this channel':'No videos yet')+'</h3><p style="margin:0;color:var(--muted)">New videos come from the setup channel in Telegram.</p></div>')+
     '</div></div>';
@@ -453,21 +467,29 @@ async function loadVideos(){
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
   setupModals();
   $('#deleteAllVideosBtn').addEventListener('click', async event => {
-    const confirmation = prompt('Remove all '+data.library_total+' videos from the bot library, including videos on other pages and tabs? Get Video links will stop working. Original Telegram uploads and channel posts will remain. Type DELETE ALL to confirm.');
+    const warning = channelFilter
+      ? 'Delete all '+cleanup.posts+' bot video posts and thumbnails from '+(selectedChannel?.title || channelFilter)+'? Links from this channel will stop working. The library and other channels will stay in place.'
+      : 'Remove all '+data.library_total+' videos from the bot library? Get Video links will stop working. Original uploads and channel posts will remain.';
+    const confirmation = prompt(warning+' Type DELETE ALL to confirm.');
     if (confirmation === null) return;
     if (confirmation !== 'DELETE ALL') return showToast('Type DELETE ALL to confirm.', 'error');
     const btn = event.currentTarget;
     btn.disabled = true;
     btn.textContent = 'Deleting…';
     try {
-      const result = await api('delete-all-videos', { method: 'POST', body: JSON.stringify({ confirmation, library_revision: data.library_revision }) });
-      if (result?.success) showToast('Removed '+result.deleted+' videos from the library.', 'success');
+      const action = channelFilter ? 'delete-all-channel-posts' : 'delete-all-videos';
+      const body = channelFilter ? { confirmation, channel_id: channelFilter, channel_revision: cleanup.revision } : { confirmation, library_revision: data.library_revision };
+      const result = await api(action, { method: 'POST', body: JSON.stringify(body) });
+      if (result?.success) {
+        const text = channelFilter ? 'Cleared '+result.deleted+' of '+result.scheduled+' Telegram post(s). See this tab for cleanup status.' : 'Removed '+result.deleted+' videos from the library.';
+        showToast(text, 'success');
+      }
       if (currentView === 'videos') await loadVideos();
     } catch {
-      showToast('Could not confirm deletion. Refresh the video library to check.', 'error');
+      showToast('Could not confirm deletion. Refresh this tab to check.', 'error');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Delete All Videos';
+      btn.textContent = bulkLabel;
     }
   });
   $$('#channelTabs button[data-tab]').forEach(btn => btn.addEventListener('click', () => { videoChannelFilter = btn.dataset.tab || ''; currentPage = 1; loadVideos(); }));
