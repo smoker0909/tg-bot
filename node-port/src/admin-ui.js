@@ -640,7 +640,8 @@ async function loadMembership(){
       '<button class="icon-btn danger" data-remove-membership="'+escapeHtml(c.id)+'" title="Remove" aria-label="Remove membership channel">✕</button>' +
     '</div>'
   ).join('') : '<div class="empty" style="padding:1.5rem"><p style="margin:0;color:var(--muted)">No membership channels added yet. Add channels below to require users to join them.</p></div>';
-  const activeCount = channels.filter(c => c.active !== false).length;
+  const activeChannels = channels.filter(c => c.active !== false);
+  const activeCount = activeChannels.length;
   $('#app').innerHTML =
     '<div class="content-grid">' +
       '<section class="card"><div class="card-header"><h2 class="card-title">Add Membership Channel</h2></div><div class="card-body">' +
@@ -649,12 +650,17 @@ async function loadMembership(){
         '<p style="margin:0 0 1rem;color:var(--muted);font-size:.8rem">The bot must be an administrator of this channel so it can verify membership. Public channels get a join link automatically; private channels can use an invite link or let the bot create one. The setup channel cannot be added here.</p>' +
         '<button class="primary" id="addMembershipChannelBtn">Add Channel</button>' +
       '</div></section>' +
-      '<section class="card"><div class="card-header"><div><h2 class="card-title">Required Channels</h2><p class="card-subtitle">'+activeCount+' selected. Users must join every checked channel before they can use the bot. Unchecked channels stay saved but are not required.</p></div></div><div class="card-body" id="membershipChannelList">'+rows+'</div><div class="card-footer"><button class="primary" id="saveMembershipSelectionBtn">Save Selection</button></div></section>' +
-      '<section class="card"><div class="card-header"><div><h2 class="card-title">Test Membership</h2><p class="card-subtitle">Check whether a Telegram user ID is a member of every selected channel.</p></div></div><div class="card-body">' +
+      '<section class="card"><div class="card-header"><div><h2 class="card-title">Required Channels</h2><p class="card-subtitle">'+activeCount+' selected. Users must join or request to join every checked channel.</p></div></div><div class="card-body" id="membershipChannelList">'+rows+'</div><div class="card-footer"><button class="primary" id="saveMembershipSelectionBtn">Save Selection</button></div></section>' +
+      '<section class="card"><div class="card-header"><div><h2 class="card-title">Test Membership</h2><p class="card-subtitle">Check bot access for a Telegram user ID.</p></div></div><div class="card-body">' +
         '<div class="form-group"><label for="testMembershipUserId">Telegram user ID</label><input type="text" id="testMembershipUserId" placeholder="123456789" autocomplete="off"></div>' +
         '<button class="ghost" id="testMembershipBtn">Check Membership</button>' +
         '<p id="testMembershipResult" class="card-subtitle" style="margin-top:.75rem"></p>' +
       '</div></section>' +
+      (activeCount ? '<section class="card"><div class="card-header"><h2 class="card-title">Record an Existing Join Request</h2></div><div class="card-body">' +
+        '<p class="card-subtitle">If you can see the user’s pending request in Telegram, select that channel and use the Telegram user ID above. This grants bot access for that channel; the Telegram request stays pending.</p>' +
+        '<div class="form-group"><label for="recordRequestChannel">Required channel</label><select id="recordRequestChannel">' +
+        activeChannels.map(c => '<option value="'+escapeHtml(c.id)+'">'+escapeHtml(c.title || c.id)+'</option>').join('') + '</select></div>' +
+        '<button class="primary" id="recordRequestBtn">Record Request</button></div></section>' : '') +
     '</div>';
   $('#addMembershipChannelBtn').addEventListener('click', async () => {
     const channelId = $('#membershipChannelId').value.trim();
@@ -687,8 +693,21 @@ async function loadMembership(){
     const out = $('#testMembershipResult');
     if(!res){ if(out) out.textContent = ''; return; }
     out.textContent = res.ok
-      ? '✅ User '+res.user_id+' is a member of all required channels.'
+      ? '✅ User '+res.user_id+' satisfies all channel requirements.'
       : '❌ User '+res.user_id+' is missing: '+res.missing.map(c => c.title || c.id).join(', ');
+  });
+  $('#recordRequestBtn')?.addEventListener('click', async () => {
+    const user_id = $('#testMembershipUserId').value.trim();
+    if(!/^[1-9][0-9]{0,19}$/.test(user_id)) return showToast('Enter a numeric Telegram user ID in Test Membership', 'error');
+    const channel_id = $('#recordRequestChannel').value;
+    const btn = $('#recordRequestBtn');
+    btn.disabled = true;
+    try {
+      const res = await api('record-membership-request', { method: 'POST', body: JSON.stringify({ user_id, channel_id }) });
+      if(res?.success) showToast('Request recorded. The user can tap Check membership again.', 'success');
+    } finally {
+      btn.disabled = false;
+    }
   });
 }
 
