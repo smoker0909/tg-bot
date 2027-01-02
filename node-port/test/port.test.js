@@ -603,6 +603,59 @@ test('failed video delivery does not consume a free demo video', async t => {
   assert.match(f.calls.filter(c => c.method === 'sendMessage').at(-1).args.text, /3 free demo videos are complete/i);
 });
 
+test('clearing a media channel removes its posts and play links without clearing the library', async t => {
+  const f = await fixture(t);
+  f.config.channelId = '-100900';
+  await f.store.transaction(s => {
+    s.videos = ['video-one'];
+    s.channels = [{ id: '-100701', title: 'First' }, { id: '-100702', title: 'Second' }, { id: '-100900', title: 'Setup' }];
+    s.channelPosts['-100701'] = [
+      { id: 'first-photo', message_id: 12, video_id: 'video-one', token: 'first', has_thumbnail: true },
+      { id: 'first-text', message_id: 13, video_id: 'video-one', token: 'text' }
+    ];
+    s.channelPosts['-100702'] = [{ id: 'second-photo', message_id: 14, video_id: 'video-one', token: 'second' }];
+    s.playLinks = {
+      first: { video_id: 'video-one', channel_id: '-100701', expires_at: 1800000000000 },
+      text: { video_id: 'video-one', channel_id: '-100701', expires_at: 1800000000000 },
+      second: { video_id: 'video-one', channel_id: '-100702', expires_at: 1800000000000 }
+    };
+  });
+  const server = createServer(f.app, f.config);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const login = await fetch(base + '/admin/login', {
+    method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ username: f.config.adminUsername, password: f.config.adminPassword })
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const get = async resource => (await (await fetch(`${base}/admin/api?resource=${resource}`, { headers: { cookie } })).json());
+  const { csrf } = await get('csrf');
+  const { channel_cleanup: cleanup } = await get('videos&channel_id=-100701');
+  assert.equal(cleanup.posts, 2);
+  const clear = (channel_id, channel_revision, confirmation = 'DELETE ALL') => fetch(base + '/admin/delete-all-channel-posts', {
+    method: 'POST', headers: { cookie, 'x-csrf-token': csrf, 'content-type': 'application/json' },
+    body: JSON.stringify({ channel_id, channel_revision, confirmation })
+  });
+  assert.equal((await clear('-100701', cleanup.revision, '')).status, 400);
+  assert.equal((await clear('-100701', '0'.repeat(64))).status, 409);
+  assert.equal((await clear('-100900', cleanup.revision)).status, 400);
+  const callTelegram = f.app.telegram.call.bind(f.app.telegram);
+  f.app.telegram.call = async (method, args) => {
+    if (method === 'deleteMessage' && args.message_id === 13) throw Error("Telegram deleteMessage failed: Bad Request: message can't be deleted");
+    return callTelegram(method, args);
+  };
+  const response = await clear('-100701', cleanup.revision);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { success: true, scheduled: 2, deleted: 1 });
+  const state = await f.store.snapshot();
+  assert.deepEqual(state.videos, ['video-one']);
+  assert.deepEqual(Object.keys(state.channelPosts), ['-100702']);
+  assert.deepEqual(Object.keys(state.playLinks), ['second']);
+  assert.deepEqual(f.calls.filter(call => call.method === 'deleteMessage').map(call => call.args), [{ chat_id: '-100701', message_id: 12 }]);
+  assert.deepEqual((await get('videos&channel_id=-100701')).channel_cleanup.blocked_messages, [13]);
+});
+
 test('admin can clear the entire video library only with confirmation and a current revision', async t => {
   const f = await fixture(t);
   f.config.channelId = '-100123456';
@@ -610,6 +663,7 @@ test('admin can clear the entire video library only with confirmation and a curr
     s.videos = ['setup-video', 'older-video'];
     s.videoMeta['setup-video'] = { source_channel: f.config.channelId, thumb: 'photo-id' };
     s.playLinks.link = { video_id: 'older-video', expires_at: 1800000000000 };
+    s.channelPosts['-100701'] = [{ id: 'older-post', video_id: 'older-video', message_id: 57 }];
     s.progress['1'] = 1;
     s.requests['1'] = 8;
     s.playAccess['1'] = { free_used: 2 };
@@ -645,6 +699,7 @@ test('admin can clear the entire video library only with confirmation and a curr
   for (const group of ['videos', 'videoMeta', 'playLinks', 'progress']) assert.equal(Object.keys(state[group]).length, 0);
   assert.equal(state.requests['1'], 8);
   assert.equal(state.playAccess['1'].free_used, 2);
+  assert.equal(state.channelPosts['-100701'][0].message_id, 57);
   assert.equal((await remove('DELETE ALL', current.library_revision)).status, 409);
   assert.ok(!f.calls.some(call => call.method === 'deleteMessage'));
 });
