@@ -304,6 +304,7 @@ async function loadDashboard(){
   if(!stats) return;
   const todayVideos = stats.daily_videos || 0;
   const pendingDel = stats.pending_user_deletions || 0;
+  const chatCleanup = stats.chat_message_deletions || { queued: 0, due: 0, retrying: 0 };
   const openTickets = tstats?.open || 0;
   $('#app').innerHTML =
     '<div class="stats-grid" id="statsGrid">' +
@@ -311,8 +312,11 @@ async function loadDashboard(){
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Total Users</span><div class="stat-icon green">👥</div></div><div class="stat-value">'+stats.total_users+'</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Avg Completion</span><div class="stat-icon orange">📈</div></div><div class="stat-value">'+stats.average_progress+'%</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Videos Today</span><div class="stat-icon purple">📊</div></div><div class="stat-value">'+todayVideos+'</div></article>' +
-      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Pending Deletions</span><div class="stat-icon orange">⏳</div></div><div class="stat-value">'+pendingDel+'</div>' +
+      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Pending User Deletions</span><div class="stat-icon orange">⏳</div></div><div class="stat-value">'+pendingDel+'</div>' +
         '<button type="button" class="danger" id="deletePendingUsersBtn"'+(pendingDel ? '' : ' disabled')+'>Delete All Now</button></article>' +
+      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Chat Message Cleanup</span><div class="stat-icon orange">🧹</div></div><div class="stat-value">'+chatCleanup.queued+'</div>' +
+        '<p class="card-subtitle">'+chatCleanup.due+' ready to delete · '+chatCleanup.retrying+' retrying</p>' +
+        '<button type="button" id="cleanChatMessagesBtn"'+(chatCleanup.due ? '' : ' disabled')+'>Delete Due Messages</button></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Open Tickets</span><div class="stat-icon red">🎫</div></div><div class="stat-value">'+openTickets+'</div></article>' +
     '</div>' +
     '<div class="content-grid">' +
@@ -330,6 +334,22 @@ async function loadDashboard(){
       '</div></div></section>' +
     '</div>';
   $$('[data-go]').forEach(b => b.addEventListener('click', () => navigate(b.dataset.go)));
+  $('#cleanChatMessagesBtn').addEventListener('click', async event => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Cleaning up…';
+    try {
+      const res = await api('clean-due-chat-messages', { method: 'POST' });
+      if (!res) return;
+      showToast('Cleared '+res.deleted+' due chat message(s) or videos.', 'success');
+      if (currentView === 'dashboard') await loadDashboard();
+    } catch {
+      showToast('Could not confirm cleanup. Refresh the dashboard to check the queue.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Delete Due Messages';
+    }
+  });
   $('#deletePendingUsersBtn').addEventListener('click', async event => {
     if (!confirm('Permanently delete data for all users currently pending deletion, without waiting for the grace period? This cannot be undone.')) return;
     const btn = event.currentTarget;
