@@ -6,7 +6,7 @@ import { renderAdminPage } from './admin-ui.js';
 import { renderPublicPage, renderMessagePage } from './public-ui.js';
 import { renderTextThumbnail } from './thumbnails.js';
 import { performSupportMiniAction } from './support-mini-app.js';
-import { FREE_DEMO_VIDEOS, PASS_VIDEO_LIMIT, videoLibraryRevision } from './app.js';
+import { FREE_DEMO_VIDEOS, PASS_VIDEO_LIMIT, channelPostRevision, videoLibraryRevision } from './app.js';
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 const USER_ID = /^\d{1,20}$/;
@@ -285,13 +285,31 @@ export function createServer(app, config) {
             if (deleted === null) return json(res, 409, { error: 'The video library changed. Refresh before trying again.' });
             return json(res, 200, { success: true, deleted });
           }
+          if (action === 'delete-all-channel-posts') {
+            if (b.confirmation !== 'DELETE ALL' || typeof b.channel_id !== 'string' || typeof b.channel_revision !== 'string' || !/^[a-f0-9]{64}$/.test(b.channel_revision)) {
+              return json(res, 400, { error: 'Select a media channel and type DELETE ALL to confirm.' });
+            }
+            const result = await app.deleteAllChannelPosts(b.channel_id, b.channel_revision);
+            if (result.error) return json(res, 400, { error: result.error });
+            if (result.stale) return json(res, 409, { error: 'The channel posts changed. Refresh before trying again.' });
+            const clean = () => app.processQueue(50, 12000, item => item.type === 'media_post' && item.channel_id === b.channel_id);
+            let deleted = 0;
+            if (result.scheduled) {
+              try {
+                deleted = app.store.withLock ? await app.store.withLock('cron', clean, { waitMs: 0 }) : await clean();
+              } catch {
+                // The scheduled posts remain queued if another cleanup is running or this attempt fails.
+              }
+            }
+            return json(res, 200, { success: true, scheduled: result.scheduled, deleted });
+          }
           if (action === 'delete-pending-users') {
             if (b.confirmed !== true) return json(res, 400, { error: 'Confirm deletion of all pending users.' });
             const deleted = await app.deletePendingUsers();
             return json(res, 200, { success: true, deleted });
           }
           if (action === 'clean-due-chat-messages') {
-            const clean = () => app.processQueue(50, 15000);
+            const clean = () => app.processQueue(50, 15000, item => item.type !== 'media_post');
             try {
               const deleted = app.store.withLock ? await app.store.withLock('cron', clean, { waitMs: 0 }) : await clean();
               return json(res, 200, { deleted });
@@ -377,10 +395,11 @@ export function createServer(app, config) {
             const vh = videoHealth(s.videos);
             const userSummary = adminUserEntries(app, s).summary;
             const now = app.clock();
+            const chatQueue = s.queue.filter(item => item.type !== 'media_post');
             const chatMessageDeletions = {
-              queued: s.queue.length,
-              due: s.queue.filter(item => item.delete_time <= now).length,
-              retrying: s.queue.filter(item => item.attempts > 0).length
+              queued: chatQueue.length,
+              due: chatQueue.filter(item => item.delete_time <= now).length,
+              retrying: chatQueue.filter(item => item.attempts > 0).length
             };
             return json(res, 200, { ...legacyStats(s), total_users: userSummary.total, request_users: Object.keys(s.requests).length, pending_user_deletions: Object.keys(s.deletions || {}).length, chat_message_deletions: chatMessageDeletions, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null, user_summary: userSummary });
           }
@@ -452,7 +471,15 @@ export function createServer(app, config) {
               const results = (checked.results || []).filter(result => allowed.has(result.file_id));
               lastCheck = results.length ? { ...checked, results } : null;
             }
-            return json(res, 200, { videos, items, total: matching.length, library_total: s.videos.length, library_revision: videoLibraryRevision(s.videos), page, limit, health: videoHealth(matching), last_check: lastCheck });
+            const channelPosts = channelId && Object.hasOwn(s.channelPosts, channelId) ? s.channelPosts[channelId] : [];
+            const mediaQueue = channelId ? s.queue.filter(item => item.type === 'media_post' && item.channel_id === channelId) : [];
+            const channelCleanup = channelId ? {
+              posts: channelPosts.length,
+              revision: channelPostRevision(channelPosts),
+              pending: mediaQueue.filter(item => !item.blocked).length,
+              blocked_messages: mediaQueue.filter(item => item.blocked).map(item => item.message_id)
+            } : null;
+            return json(res, 200, { videos, items, total: matching.length, library_total: s.videos.length, library_revision: videoLibraryRevision(s.videos), channel_cleanup: channelCleanup, page, limit, health: videoHealth(matching), last_check: lastCheck });
           }
           if (resource === 'users') {
             const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
