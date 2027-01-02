@@ -36,7 +36,7 @@ export async function runJobs(app) {
   state = await app.store.snapshot();
   if (app.config.adminTelegramId && new Date(now).getUTCHours() >= 9 && state.jobs.daily !== date) {
     const stats = `Daily statistics: ${state.videos.length} videos, ${Object.keys(state.requests).length} users. Videos delivered today (UTC): ${state.dailyVideos[date] || 0}.`;
-    await app.telegram.call('sendMessage', { chat_id: app.config.adminTelegramId, text: stats });
+    await app.send(app.config.adminTelegramId, stats, null);
     await app.store.transaction(s => { s.jobs.daily = date; });
   }
 }
