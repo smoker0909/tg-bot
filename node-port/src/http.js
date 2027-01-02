@@ -277,6 +277,11 @@ export function createServer(app, config) {
           }
           const b = await readBody(req, action === 'thumb-upload' ? 450000 : 65536);
           if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
+          if (action === 'delete-pending-users') {
+            if (b.confirmed !== true) return json(res, 400, { error: 'Confirm deletion of all pending users.' });
+            const deleted = await app.deletePendingUsers();
+            return json(res, 200, { success: true, deleted });
+          }
           if (action === 'set-video-thumbnail') {
             const id = b.video_id;
             const thumb = typeof b.thumb === 'string' ? b.thumb.trim().slice(0, 1024) : '';
@@ -353,7 +358,7 @@ export function createServer(app, config) {
           if (resource === 'stats') {
             const vh = videoHealth(s.videos);
             const userSummary = adminUserEntries(app, s).summary;
-            return json(res, 200, { ...legacyStats(s), total_users: userSummary.total, request_users: Object.keys(s.requests).length, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null, user_summary: userSummary });
+            return json(res, 200, { ...legacyStats(s), total_users: userSummary.total, request_users: Object.keys(s.requests).length, pending_user_deletions: Object.keys(s.deletions || {}).length, queue: s.queue.length, video_health: vh, daily_videos: s.dailyVideos[new Date().toISOString().slice(0,10)] || 0, admin_telegram_id: config.adminTelegramId || null, user_summary: userSummary });
           }
           if (resource === 'video-health') {
             const vh = videoHealth(s.videos);
