@@ -652,7 +652,7 @@ export class App {
     let url;
     try { url = await this.ensureVerificationLink(user, name); }
     catch { return this.send(chat, 'Verification is currently unavailable. Please try again later.', null); }
-    const rows = [[{ text: '✅ Verify with GP Links', url }]];
+    const rows = [[{ text: '🔓 Unlock More Videos', url }]];
     rows.push([{ text: 'Check verification', callback_data: pendingPlay ? `check_verification:play:${pendingPlay}` : 'check_verification' }]);
     return this.send(chat, `${intro} Verify with GP Links to unlock 20 more videos for 3 hours.`, { inline_keyboard: rows }, 10);
   }
