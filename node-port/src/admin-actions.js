@@ -6,7 +6,7 @@ export function legacyStats(s) {
 }
 
 export const readActions = new Set(['get_stats', 'get_logs', 'get_support_tickets', 'get_videos', 'get_channels', 'get_video_meta', 'get_membership_channels']);
-export const writeActions = new Set(['clear_logs', 'update_ticket_status', 'broadcast_message', 'reset_user_progress', 'add_video', 'delete_video', 'add_channel', 'remove_channel', 'post_video', 'refresh_channel_posts', 'add_membership_channel', 'remove_membership_channel', 'save_membership_channels']);
+export const writeActions = new Set(['clear_logs', 'update_ticket_status', 'broadcast_message', 'reset_user_progress', 'add_video', 'delete_video', 'add_channel', 'remove_channel', 'post_video', 'refresh_channel_posts', 'add_membership_channel', 'remove_membership_channel', 'save_membership_channels', 'record_membership_request']);
 
 export function readAdminAction(s, action) {
   switch (action) {
@@ -72,6 +72,12 @@ export async function performAdminAction(app, action, body) {
     } catch (e) {
       return { success: false, message: String(e?.message || e).slice(0, 220) };
     }
+  }
+  if (action === 'record_membership_request') {
+    const user = typeof body.user_id === 'string' ? body.user_id.trim() : '';
+    const channelId = typeof body.channel_id === 'string' ? body.channel_id.trim() : '';
+    const recorded = await app.recordMembershipRequest(user, channelId);
+    return recorded ? { success: true } : { success: false, message: 'Enter a valid Telegram user ID and select an active required channel.' };
   }
   if (action === 'remove_membership_channel') {
     const id = typeof body.id === 'string' ? body.id.trim() : '';
