@@ -10,10 +10,11 @@ import { FREE_DEMO_VIDEOS, PASS_VIDEO_LIMIT, channelPostRevision, videoLibraryRe
 
 const field = (name, placeholder, type = 'text') => `<input name="${name}" type="${type}" placeholder="${placeholder}" required>`;
 const USER_ID = /^\d{1,20}$/;
-function knownUserIds(s) {
+function knownUserIds(s, owner) {
   const ids = new Set();
   const add = value => { const id = String(value ?? ''); if (USER_ID.test(id)) ids.add(id); };
-  for (const name of ['users','progress','requests','playAccess','verification','premium','supportLinks']) {
+  add(owner);
+  for (const name of ['users','progress','requests','playAccess','verification','premium','supportLinks','premiumPlans','botAdmins']) {
     for (const id of Object.keys(s[name] || {})) add(id);
   }
   for (const ticket of s.tickets || []) add(ticket?.verified_telegram_id);
@@ -25,7 +26,7 @@ function adminUserEntries(app, s) {
     const id = String(ticket?.verified_telegram_id || '');
     if (USER_ID.test(id) && !ticketsByUser.has(id)) ticketsByUser.set(id, ticket);
   }
-  const entries = knownUserIds(s).map(id => {
+  const entries = knownUserIds(s, app.config.adminTelegramId).map(id => {
     const profile = s.users?.[id] || {};
     const verification = s.verification?.[id] || {};
     const premium = s.premium?.[id] || {};
@@ -41,6 +42,11 @@ function adminUserEntries(app, s) {
       name: profile.name || verification.user_name || premium.user_name || ticket?.name || '',
       username: profile.username || '',
       status: access.allowed ? access.mode : (access.reason || 'free_exhausted'),
+      owner: id === String(app.config.adminTelegramId),
+      bot_admin: s.botAdmins?.[id] === true,
+      premium_plan: s.premiumPlans?.[id] ? {
+        limit: s.premiumPlans[id].limit, used: s.premiumPlans[id].used, expires_at: s.premiumPlans[id].expires_at
+      } : null,
       free_used: freeUsed,
       free_limit: FREE_DEMO_VIDEOS,
       free_remaining: Math.max(0, FREE_DEMO_VIDEOS - freeUsed),
@@ -277,6 +283,21 @@ export function createServer(app, config) {
           }
           const b = await readBody(req, action === 'thumb-upload' ? 450000 : 65536);
           if (!equal(req.headers['x-csrf-token'] || b.csrf, validSession.csrf)) return json(res, 403, { error: 'Invalid CSRF token' });
+          if (action === 'user-access') {
+            const target = typeof b.user === 'string' ? b.user.trim() : '';
+            let userId = target;
+            if (/^@[a-z0-9_]{5,32}$/i.test(target)) {
+              const name = target.slice(1).toLowerCase();
+              const { users } = await app.store.snapshot();
+              const matches = Object.entries(users).filter(([, profile]) => profile.username?.toLowerCase() === name);
+              if (matches.length !== 1) return json(res, 400, { error: 'Username not found or ambiguous. Use the numeric Telegram user ID.' });
+              userId = matches[0][0];
+              if (b.action === 'admin') return json(res, 400, { error: 'Use the numeric Telegram user ID when adding an admin.' });
+            }
+            const result = await app.setUserAccess(userId, b.action, b.limit, b.hours);
+            if (!result) return json(res, 400, { error: 'Check the Telegram ID, access type, video allowance, and validity. The owner cannot be changed here.' });
+            return json(res, 200, { success: true, ...result });
+          }
           if (action === 'delete-all-videos') {
             if (b.confirmation !== 'DELETE ALL' || typeof b.library_revision !== 'string' || !/^[a-f0-9]{64}$/.test(b.library_revision)) {
               return json(res, 400, { error: 'Type DELETE ALL to confirm deletion of the entire video library.' });
