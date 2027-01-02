@@ -1049,6 +1049,7 @@ export class App {
     const deadline = Date.now() + budgetMs;
     const state = await this.store.snapshot();
     const now = this.clock();
+    let deleted = 0;
     for (const item of state.queue.filter(x => x.delete_time <= now).sort((a, b) => a.delete_time - b.delete_time).slice(0, limit)) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
@@ -1061,6 +1062,8 @@ export class App {
         }
       }
       await this.store.transaction(s => { s.queue = s.queue.filter(x => x.id !== item.id); });
+      deleted++;
     }
+    return deleted;
   }
 }
