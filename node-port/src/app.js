@@ -2,6 +2,7 @@ import { token, equal } from './services.js';
 import { renderTextThumbnail } from './thumbnails.js';
 
 const DAY = 86400000;
+const BOT_MESSAGE_LIFETIME_MS = 30 * 60 * 1000;
 export const FREE_DEMO_VIDEOS = 3;
 export const PASS_VIDEO_LIMIT = 20;
 export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
@@ -27,15 +28,17 @@ export class App {
   async log(message, type = 'info') {
     await this.store.transaction(s => { s.logs.push({ timestamp: new Date(this.clock()).toISOString(), type, message }); s.logs = s.logs.slice(-1000); });
   }
-  async send(chat, text, keyboard = menu, minutes = 1) {
+  async send(chat, text, keyboard = menu) {
     const params = { chat_id: chat, text };
     if (keyboard) params.reply_markup = keyboard;
     const result = await this.telegram.call('sendMessage', params);
-    if (result?.message_id) await this.schedule(chat, result.message_id, minutes, 'message');
+    if (result?.message_id) await this.store.transaction(s => this.queueDeliveredMessage(s, chat, result));
     return result;
   }
-  async schedule(chat, message, minutes, type) {
-    await this.store.transaction(s => s.queue.push({ id: token(), chat_id: chat, message_id: message, delete_time: this.clock() + minutes * 60000, type, attempts: 0 }));
+  queueDeliveredMessage(s, chat, result, type = 'message') {
+    if (!result?.message_id) return;
+    const deliveredAt = result.date > 0 ? result.date * 1000 : this.clock();
+    s.queue.push({ id: token(), chat_id: chat, message_id: result.message_id, delivered_at: deliveredAt, delete_time: deliveredAt + BOT_MESSAGE_LIFETIME_MS, type, attempts: 0 });
   }
   async makeLink(user, name, kind) {
     const raw = token(), now = this.clock();
@@ -206,7 +209,7 @@ export class App {
       if (s[group] && Object.hasOwn(s[group], user)) return true;
     }
     if (s.rates && Object.hasOwn(s.rates, `play_${user}`)) return true;
-    if ((s.queue || []).some(item => String(item?.chat_id ?? '') === user)) return true;
+    if ((s.queue || []).some(item => !item.delivered_at && String(item.chat_id) === user)) return true;
     if ((s.tickets || []).some(ticket => String(ticket?.verified_telegram_id ?? '') === user || String(ticket?.telegram_id ?? '') === user)) return true;
     if ((s.broadcasts || []).some(b => (b.recipients || []).some(r => String(r?.user ?? '') === user))) return true;
     return false;
@@ -220,7 +223,8 @@ export class App {
     if (s.rates && Object.hasOwn(s.rates, rateKey)) { delete s.rates[rateKey]; changed = true; }
     if (Array.isArray(s.queue)) {
       const before = s.queue.length;
-      s.queue = s.queue.filter(item => String(item?.chat_id ?? '') !== user);
+      // Chat messages still need to be deleted after an account is purged.
+      s.queue = s.queue.filter(item => item.delivered_at || String(item.chat_id) !== user);
       if (s.queue.length !== before) changed = true;
     }
     if (Array.isArray(s.tickets)) {
@@ -348,9 +352,9 @@ export class App {
     if (membership.ok) {
       return this.send(user, 'Membership verified. All required channels are joined or requested. Tap Continue to proceed.', {
         inline_keyboard: [[{ text: 'Continue', callback_data: pendingPlay ? `check_membership:play:${pendingPlay}` : 'check_membership' }]]
-      }, 10);
+      });
     }
-    return this.send(user, this.membershipMessage(membership), { inline_keyboard: this.membershipRows(membership, pendingPlay) }, 10);
+    return this.send(user, this.membershipMessage(membership), { inline_keyboard: this.membershipRows(membership, pendingPlay) });
   }
   mediaChannelIds(s) {
     const ids = new Set();
@@ -606,13 +610,13 @@ export class App {
     if (kind === 'thumb') {
       await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Check bot DM' }).catch(() => {});
       await this.store.transaction(st => { st.pending[user] = { type: 'set_thumb', video_id: control.video_id, at: this.clock() }; });
-      await this.telegram.call('sendMessage', { chat_id: user, text: 'Thumbnail setup for this video:\n• Send an image (attach photo) — used as post thumbnail.\n• Or send text (max 120 chars) — rendered as a thumbnail image.\nSend /cancel to abort.' }).catch(() => {});
+      await this.send(user, 'Thumbnail setup for this video:\n• Send an image (attach photo) — used as post thumbnail.\n• Or send text (max 120 chars) — rendered as a thumbnail image.\nSend /cancel to abort.', null).catch(() => {});
       return;
     }
     if (kind === 'addch') {
       await this.telegram.call('answerCallbackQuery', { callback_query_id: cb.id, text: 'Check bot DM' }).catch(() => {});
       await this.store.transaction(st => { st.pending[user] = { type: 'add_channel', at: this.clock() }; });
-      await this.telegram.call('sendMessage', { chat_id: user, text: 'Send the new channel ID or @username now (optional label: <id> | Title). Bot must be admin there with Post Messages permission.' }).catch(() => {});
+      await this.send(user, 'Send the new channel ID or @username now (optional label: <id> | Title). Bot must be admin there with Post Messages permission.', null).catch(() => {});
     }
   }
   async completeSetThumbPhoto(user, videoId, photoList) {
@@ -664,7 +668,7 @@ export class App {
     catch { return this.send(chat, 'Verification is currently unavailable. Please try again later.', null); }
     const rows = [[{ text: '🔓 Unlock More Videos', url }]];
     rows.push([{ text: 'Check verification', callback_data: pendingPlay ? `check_verification:play:${pendingPlay}` : 'check_verification' }]);
-    return this.send(chat, `${intro} Verify with GP Links to unlock 20 more videos for 3 hours.`, { inline_keyboard: rows }, 10);
+    return this.send(chat, `${intro} Verify with GP Links to unlock 20 more videos for 3 hours.`, { inline_keyboard: rows });
   }
   async handlePlayLink(update, rawToken) {
     const s = await this.store.snapshot();
@@ -847,7 +851,7 @@ export class App {
           if (/message is not modified/i.test(error.message)) return;
         }
       }
-      return this.send(chat, text, reply_markup, 10);
+      return this.send(chat, text, reply_markup);
     }
     if (pre.membershipPending?.[user]) await this.store.transaction(s => { delete s.membershipPending?.[user]; });
     if (action === 'check_membership' || action === 'start_verified') action = pendingAction || 'start';
@@ -903,7 +907,7 @@ export class App {
         s.requests[user] = Number(s.requests[user] || 0) + 1;
         const today = new Date(this.clock()).toISOString().slice(0, 10);
         s.dailyVideos[today] = Number(s.dailyVideos[today] || 0) + 1;
-        if (result?.message_id) s.queue.push({ id: token(), chat_id: chat, message_id: result.message_id, delete_time: this.clock() + 15 * 60000, type: 'video', attempts: 0 });
+        this.queueDeliveredMessage(s, chat, result, 'video');
         if (!s.playAccess) s.playAccess = {};
         const a = s.playAccess[user] || { free_used: 0, pass_started_at: 0, pass_expires_at: 0, pass_used: 0 };
         if (access.mode === 'free') a.free_used = Math.min(FREE_DEMO_VIDEOS, Number(a.free_used || 0) + 1);
@@ -955,10 +959,11 @@ export class App {
         n.status = 'sending'; n.attempts++; n.last_attempt_at = new Date(this.clock()).toISOString();
         return { recipient, text: kind === 'user' ? `Support ticket ${t.ticket_id} was created. Our team will review it.` : `New support ticket ${t.ticket_id}: ${t.subject}` };
       });
-      let status = 'sent';
-      try { await this.telegram.call('sendMessage', { chat_id: work.recipient, text: work.text }); }
+      let status = 'sent', result;
+      try { result = await this.telegram.call('sendMessage', { chat_id: work.recipient, text: work.text }); }
       catch { status = 'failed'; }
       await this.store.transaction(s => {
+        this.queueDeliveredMessage(s, work.recipient, result);
         const n = s.tickets.find(x => x.ticket_id === ticketId)?.notifications?.[kind];
         if (n) { n.status = status; n.finished_at = new Date(this.clock()).toISOString(); }
       });
@@ -999,9 +1004,10 @@ export class App {
       r.status = 'sending'; r.attempts++; r.last_attempt_at = new Date(this.clock()).toISOString();
       return b.text;
     });
-    let status = 'sent';
-    try { await this.telegram.call('sendMessage', { chat_id:user, text }); } catch { status = 'failed'; }
+    let status = 'sent', result;
+    try { result = await this.telegram.call('sendMessage', { chat_id:user, text }); } catch { status = 'failed'; }
     await this.store.transaction(s => {
+      this.queueDeliveredMessage(s, user, result);
       const r = s.broadcasts.find(x => x.id === id)?.recipients.find(x => x.user === user);
       if (r) { r.status = status; r.finished_at = new Date(this.clock()).toISOString(); }
     });
@@ -1017,14 +1023,14 @@ export class App {
         r.status = 'sending'; r.attempts++; r.last_attempt_at = new Date(this.clock()).toISOString();
         return { recipient: t.verified_telegram_id, text: r.text };
       });
-      let status = 'sent', messageId = null;
+      let status = 'sent', result;
       try {
-        const result = await this.telegram.call('sendMessage', { chat_id: work.recipient, text: `Support reply (${ticketId}):\n\n${work.text}` });
-        messageId = result?.message_id ?? null;
+        result = await this.telegram.call('sendMessage', { chat_id: work.recipient, text: `Support reply (${ticketId}):\n\n${work.text}` });
       } catch { status = 'failed'; }
       await this.store.transaction(s => {
+        this.queueDeliveredMessage(s, work.recipient, result);
         const r = s.tickets.find(x => x.ticket_id === ticketId)?.replies?.find(x => x.id === replyId);
-        if (r) { r.status = status; r.message_id = messageId; r.finished_at = new Date(this.clock()).toISOString(); }
+        if (r) { r.status = status; r.message_id = result?.message_id ?? null; r.finished_at = new Date(this.clock()).toISOString(); }
       });
       return status;
     } finally { this.replyLocks.delete(replyId); }
@@ -1039,15 +1045,22 @@ export class App {
     await this.store.transaction(state => { state.videoCheck = { checked_at: new Date(this.clock()).toISOString(), results }; });
     return results;
   }
-  async processQueue(limit = Infinity) {
+  async processQueue(limit = Infinity, budgetMs = Infinity) {
+    const deadline = Date.now() + budgetMs;
     const state = await this.store.snapshot();
-    for (const item of state.queue.filter(x => x.delete_time <= this.clock()).slice(0, limit)) {
+    const now = this.clock();
+    for (const item of state.queue.filter(x => x.delete_time <= now).sort((a, b) => a.delete_time - b.delete_time).slice(0, limit)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
       try {
-        await this.telegram.call('deleteMessage', { chat_id: item.chat_id, message_id: item.message_id });
-        await this.store.transaction(s => { s.queue = s.queue.filter(x => x.id !== item.id); });
-      } catch {
-        await this.store.transaction(s => { const q = s.queue.find(x => x.id === item.id); if (q) { q.attempts++; q.delete_time = this.clock() + Math.min(3600000, 60000 * 2 ** Math.min(q.attempts, 5)); } });
+        await this.telegram.call('deleteMessage', { chat_id: item.chat_id, message_id: item.message_id }, Math.min(15000, remaining));
+      } catch (error) {
+        if (!/message to delete not found/i.test(error?.message || '')) {
+          await this.store.transaction(s => { const q = s.queue.find(x => x.id === item.id); if (q) { q.attempts++; q.delete_time = this.clock() + Math.min(3600000, 60000 * 2 ** Math.min(q.attempts, 5)); } });
+          continue;
+        }
       }
+      await this.store.transaction(s => { s.queue = s.queue.filter(x => x.id !== item.id); });
     }
   }
 }
