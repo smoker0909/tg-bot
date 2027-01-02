@@ -272,6 +272,16 @@ export class App {
     }
     return deleted;
   }
+  async deletePendingUsers() {
+    return this.store.transaction(s => {
+      const users = Object.keys(s.deletions || {});
+      for (const user of users) {
+        this.removeUserData(s, user, 'pending deletion completed by admin');
+        delete s.deletions[user];
+      }
+      return users.length;
+    });
+  }
   releaseUserDeletionReason(s, user, reasonKey) {
     if (!s.deletions?.[user]) return;
     if (this.expireUserDeletionIfDue(s, user)) return;
