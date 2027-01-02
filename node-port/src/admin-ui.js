@@ -300,10 +300,10 @@ async function loadView(view){
 // ===== VIEWS =====
 
 async function loadDashboard(){
-  const [stats, vh, queue, tstats] = await Promise.all([api('stats'), api('video-health'), api('queue-stats'), api('tickets-stats')]);
+  const [stats, vh, tstats] = await Promise.all([api('stats'), api('video-health'), api('tickets-stats')]);
   if(!stats) return;
   const todayVideos = stats.daily_videos || 0;
-  const pendingDel = queue?.queue?.length || 0;
+  const pendingDel = stats.pending_user_deletions || 0;
   const openTickets = tstats?.open || 0;
   $('#app').innerHTML =
     '<div class="stats-grid" id="statsGrid">' +
@@ -311,7 +311,8 @@ async function loadDashboard(){
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Total Users</span><div class="stat-icon green">👥</div></div><div class="stat-value">'+stats.total_users+'</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Avg Completion</span><div class="stat-icon orange">📈</div></div><div class="stat-value">'+stats.average_progress+'%</div></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Videos Today</span><div class="stat-icon purple">📊</div></div><div class="stat-value">'+todayVideos+'</div></article>' +
-      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Pending Deletions</span><div class="stat-icon orange">⏳</div></div><div class="stat-value">'+pendingDel+'</div></article>' +
+      '<article class="stat-card"><div class="stat-header"><span class="stat-label">Pending Deletions</span><div class="stat-icon orange">⏳</div></div><div class="stat-value">'+pendingDel+'</div>' +
+        '<button type="button" class="danger" id="deletePendingUsersBtn"'+(pendingDel ? '' : ' disabled')+'>Delete All Now</button></article>' +
       '<article class="stat-card"><div class="stat-header"><span class="stat-label">Open Tickets</span><div class="stat-icon red">🎫</div></div><div class="stat-value">'+openTickets+'</div></article>' +
     '</div>' +
     '<div class="content-grid">' +
@@ -329,6 +330,23 @@ async function loadDashboard(){
       '</div></div></section>' +
     '</div>';
   $$('[data-go]').forEach(b => b.addEventListener('click', () => navigate(b.dataset.go)));
+  $('#deletePendingUsersBtn').addEventListener('click', async event => {
+    if (!confirm('Permanently delete data for all users currently pending deletion, without waiting for the grace period? This cannot be undone.')) return;
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Deleting…';
+    try {
+      const res = await api('delete-pending-users', { method: 'POST', body: JSON.stringify({ confirmed: true }) });
+      if (!res?.success) return;
+      showToast(res.deleted ? 'Deleted '+res.deleted+' pending user(s).' : 'No users are pending deletion.', 'success');
+      if (currentView === 'dashboard') await loadDashboard();
+    } catch {
+      showToast('Could not confirm deletion. Refresh the dashboard to check the pending count.', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Delete All Now';
+    }
+  });
   $('#checkVideosBtn')?.addEventListener('click', async () => {
     const btn = $('#checkVideosBtn'); btn.disabled = true; btn.innerHTML = '<div class="spinner" style="width:16px;height:16px"></div><span>Checking…</span>';
     const res = await api('check-videos', { method: 'POST', body: JSON.stringify({ limit: 2 }) });
