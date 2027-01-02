@@ -72,6 +72,8 @@ td.code{font-family:var(--font-mono);font-size:.75rem;background:var(--code-bg);
 .modal-overlay{position:fixed;inset:0;background:var(--overlay);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:1.5rem;z-index:1000;animation:fadeIn .15s ease}
 @keyframes fadeIn{from{opacity:0}to{opacity:1}}
 .modal{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-lg);padding:0;max-width:520px;width:100%;max-height:85vh;overflow:hidden;box-shadow:var(--shadow-lg);animation:slideUp .2s ease}
+dialog.modal{color:var(--fg);max-width:min(520px,calc(100% - 2rem));overflow:auto}
+dialog.modal::backdrop{background:var(--overlay,rgba(0,0,0,.6))}
 @keyframes slideUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
 .modal-header{padding:1rem 1.25rem;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between}
 .modal-title{font-size:.95rem;font-weight:600;margin:0}.modal-close{background:transparent;border:none;padding:.35rem;color:var(--muted);border-radius:var(--radius-sm)}.modal-close:hover{color:var(--fg);background:var(--card-hover)}
@@ -572,6 +574,12 @@ async function loadVideos(){
 }
 
 function userStatusInfo(u){
+  if(u.status === 'admin') return { badge:'badge-info', label:u.owner ? 'Owner' : 'Bot admin', detail:'Unlimited videos · no GP Links verification' };
+  if(u.premium_plan){
+    const plan = u.premium_plan;
+    const label = u.status === 'premium_expired' ? 'Premium expired' : u.status === 'premium_complete' ? 'Premium used up' : 'Premium active';
+    return { badge:u.status === 'premium' ? 'badge-success' : 'badge-warning', label, detail:Math.max(0,plan.limit-plan.used)+' of '+plan.limit+' deliveries left · expires '+formatDate(plan.expires_at) };
+  }
   if(u.status === 'pass') return { badge:'badge-success', label:'Pass active', detail:u.pass_remaining+' of '+u.pass_limit+' videos left · expires '+formatDate(u.pass_expires_at) };
   if(u.status === 'free') return { badge:'badge-info', label:'Free demo', detail:u.free_remaining+' of '+u.free_limit+' free videos left' };
   if(u.status === 'pass_expired') return { badge:'badge-warning', label:'Verification needed', detail:'3-hour pass expired · '+u.pass_used+' / '+u.pass_limit+' used' };
@@ -606,21 +614,81 @@ async function loadUsers(){
     const reset = u.has_progress
       ? '<button class="icon-btn danger" data-reset="'+escapeHtml(u.id)+'" title="Reset progress" aria-label="Reset user progress"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-9 9z"/><path d="M3 9v6h6"/></svg></button>'
       : '';
+    const accessActions = u.owner ? '' :
+      (u.premium_plan ? '<button type="button" class="ghost" data-edit-plan="'+escapeHtml(u.id)+'">Edit Premium</button><button type="button" class="ghost" data-remove-plan="'+escapeHtml(u.id)+'">Remove Premium</button>' : '') +
+      (u.bot_admin ? '<button type="button" class="ghost" data-remove-admin="'+escapeHtml(u.id)+'">Remove Admin</button>' : '');
     return '<tr>' +
       '<td><div style="display:flex;flex-direction:column;gap:.2rem"><strong>'+name+'</strong>'+username+'<code style="width:fit-content;font-size:.72rem">'+escapeHtml(u.id)+'</code><div class="card-subtitle">Last seen: '+(u.last_seen ? formatRelative(u.last_seen) : '—')+'</div></div></td>' +
       '<td><span class="badge '+info.badge+'">'+info.label+'</span><div class="card-subtitle">'+escapeHtml(info.detail)+'</div><div class="card-subtitle" style="margin-top:.35rem">Membership: '+member+escapeHtml(memberDetail)+'</div></td>' +
       '<td>'+activity+'</td>' +
-      '<td>'+reset+'</td>' +
+      '<td><div class="actions-cell">'+accessActions+reset+'</div></td>' +
       '</tr>';
   }).join('');
   $('#app').innerHTML =
-    '<div class="card"><div class="card-header"><div><h2 class="card-title">Users</h2><p class="card-subtitle">'+escapeHtml(subtitle)+'</p></div></div>' +
+    '<div class="card"><div class="card-header"><div><h2 class="card-title">Users</h2><p class="card-subtitle">'+escapeHtml(subtitle)+'</p></div>' +
+      '<div class="actions-cell"><button type="button" id="addBotAdmin">Add Admin</button><button type="button" class="primary" id="addPremiumUser">Add Premium User</button></div></div>' +
     '<div class="card-body" style="padding:0">'+
     (rows ? '<div class="data-table-container"><table><thead><tr><th>User</th><th>Access / Quota</th><th>Activity</th><th style="width:60px"></th></tr></thead><tbody id="usersTable">'+rows+'</tbody></table></div>' : '<div class="empty"><div class="empty-icon">👥</div><h3 style="margin:0 0 .5rem">No users yet</h3><p style="margin:0;color:var(--muted)">Users appear here after they message the bot or open a video link.</p></div>')+
-    '</div></div>';
+    '</div></div>' +
+    '<dialog id="userAccessDialog" class="modal" aria-labelledby="userAccessTitle"><form id="userAccessForm">' +
+      '<div class="modal-header"><h3 id="userAccessTitle" class="modal-title">Manage access</h3></div>' +
+      '<div class="modal-body"><div class="form-group"><label for="accessUser">Telegram user ID</label><input id="accessUser" required maxlength="33" autocomplete="off"></div>' +
+      '<div id="premiumFields"><div class="form-row"><div class="form-group"><label for="accessLimit">Total video allowance</label><input type="number" id="accessLimit" min="1" max="1000000" value="100"></div>' +
+      '<div class="form-group"><label for="accessHours">Validity from now (hours)</label><input type="number" id="accessHours" min="1" max="87600" value="720"></div></div>' +
+      '<p class="card-subtitle">Each delivery counts once. Editing a plan preserves deliveries already used. Premium bot messages and videos are deleted after 36 hours.</p></div>' +
+      '<p class="card-subtitle" id="userAccessHint"></p></div>' +
+      '<div class="modal-footer"><button type="button" id="cancelUserAccess">Cancel</button><button type="submit" class="primary">Save Access</button></div></form></dialog>';
   const pag = renderPagination(data.total||0, loadUsers);
   if(pag){ const w = document.createElement('div'); w.className='card-footer'; w.innerHTML = pag.html; $('#app .card').appendChild(w); pag.bind(w); }
   setupModals();
+  const accessDialog = $('#userAccessDialog'), accessForm = $('#userAccessForm');
+  const saveAccess = async (body, btn) => {
+    btn.disabled = true;
+    try {
+      const result = await api('user-access', { method:'POST', body:JSON.stringify(body) });
+      if(!result?.success) return;
+      if(accessDialog.open) accessDialog.close();
+      showToast(result.notified === false ? 'Premium saved. The user can open the bot and send /start to see the plan.' : 'User access saved.', 'success');
+      if(currentView === 'users') await loadUsers();
+    } catch {
+      showToast('Could not confirm the change. Refresh Users before retrying.', 'error');
+    } finally { btn.disabled = false; }
+  };
+  const openAccess = (action, user) => {
+    const premium = action === 'premium';
+    const plan = user?.premium_plan;
+    accessForm.dataset.action = action;
+    $('#userAccessTitle').textContent = premium ? (plan ? 'Edit Premium Plan' : 'Add Premium User') : 'Add Bot Admin';
+    $('#accessUser').value = user?.id || '';
+    $('#accessUser').readOnly = Boolean(user);
+    $('#accessUser').placeholder = premium ? 'Telegram ID or known @username' : '123456789';
+    $('#premiumFields').hidden = !premium;
+    $('#accessLimit').required = premium;
+    $('#accessHours').required = premium;
+    $('#accessLimit').disabled = !premium;
+    $('#accessHours').disabled = !premium;
+    $('#accessLimit').value = plan?.limit || 100;
+    $('#accessHours').value = plan ? Math.max(1, Math.ceil((plan.expires_at-Date.now())/3600000)) : 720;
+    $('#userAccessHint').textContent = premium ? 'The user must have started the bot to receive the unlock message.' : 'Bot admins can use bot controls and get videos without GP Links. This does not give them a web admin login.';
+    accessDialog.showModal();
+  };
+  $('#addBotAdmin').onclick = () => openAccess('admin');
+  $('#addPremiumUser').onclick = () => openAccess('premium');
+  $('#cancelUserAccess').onclick = () => accessDialog.close();
+  accessForm.onsubmit = event => {
+    event.preventDefault();
+    const action = accessForm.dataset.action;
+    const user = $('#accessUser').value.trim();
+    const plan = action === 'premium' ? { limit: Number($('#accessLimit').value), hours: Number($('#accessHours').value) } : {};
+    return saveAccess({ user, action, ...plan }, event.submitter);
+  };
+  $$('[data-edit-plan]').forEach(btn => btn.onclick = () => openAccess('premium', users.find(u => u.id === btn.dataset.editPlan)));
+  $$('[data-remove-plan], [data-remove-admin]').forEach(btn => btn.onclick = () => {
+    const action = btn.dataset.removePlan ? 'remove_premium' : 'remove_admin';
+    if(confirm('Remove this user’s '+(btn.dataset.removePlan ? 'premium' : 'bot admin')+' access?')) {
+      return saveAccess({ user: btn.dataset.removePlan || btn.dataset.removeAdmin, action }, btn);
+    }
+  });
   $$('button[data-reset]').forEach(btn => btn.addEventListener('click', () => { resetUserId = btn.dataset.reset; $('#resetUserId').textContent = resetUserId; $('#resetUserModal').style.display = 'flex'; }));
   $('#confirmResetUser').addEventListener('click', async () => {
     if(!resetUserId) return;
