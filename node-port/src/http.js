@@ -340,7 +340,7 @@ export function createServer(app, config) {
             const result = await app.telegram.call('setWebhook', { url: `${config.baseUrl}/webhook`, secret_token: config.webhookSecret, allowed_updates: ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request'] });
             return json(res, 200, result);
           }
-          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'post-video': 'post_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel', 'add-membership-channel': 'add_membership_channel', 'remove-membership-channel': 'remove_membership_channel', 'save-membership-channels': 'save_membership_channels' };
+          const actions = { 'clear-logs': 'clear_logs', 'reset-user': 'reset_user_progress', 'post-video': 'post_video', 'delete-video': 'delete_video', 'ticket': 'update_ticket_status', 'add-channel': 'add_channel', 'remove-channel': 'remove_channel', 'add-membership-channel': 'add_membership_channel', 'remove-membership-channel': 'remove_membership_channel', 'save-membership-channels': 'save_membership_channels', 'record-membership-request': 'record_membership_request' };
           if (!Object.hasOwn(actions, action)) return json(res, 404, { error: 'Unknown action' });
           const result = await performAdminAction(app, actions[action], b);
           return json(res, result.success ? 200 : 400, result);
