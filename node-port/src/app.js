@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { token, equal } from './services.js';
 import { renderTextThumbnail } from './thumbnails.js';
 
@@ -8,6 +9,7 @@ export const PASS_VIDEO_LIMIT = 20;
 export const PASS_DURATION_MS = 3 * 60 * 60 * 1000;
 export const USER_DELETE_GRACE_MS = 24 * 60 * 60 * 1000;
 export const WEBHOOK_ALLOWED_UPDATES = ['message', 'callback_query', 'channel_post', 'my_chat_member', 'chat_member', 'chat_join_request'];
+export const videoLibraryRevision = videos => createHash('sha256').update(JSON.stringify(videos)).digest('hex');
 const buttons = rows => ({ inline_keyboard: rows.map(row => row.map(([text, data]) => ({ text, callback_data: data }))) });
 const activeMember = member => ['creator','administrator','member'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member === true);
 const leftMember = member => ['left','kicked'].includes(member?.status) || (member?.status === 'restricted' && member?.is_member !== true);
@@ -427,6 +429,7 @@ export class App {
         reply_markup: { inline_keyboard: rows }
       });
       await this.store.transaction(st => {
+        if (!st.videos.includes(videoId)) return;
         st.controlPosts[controlId] = { video_id: videoId, channel_ids: channels.map(c => String(c.id)), chat_id: String(channelId), message_id: sent?.message_id || null, created_at: new Date(this.clock()).toISOString() };
         const keys = Object.keys(st.controlPosts);
         for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete st.controlPosts[k];
@@ -449,11 +452,18 @@ export class App {
         let msg = null;
         if (meta.thumb) msg = await this.telegram.call('sendPhoto', { chat_id: channelId, photo: meta.thumb, caption, reply_markup }).catch(() => null);
         if (!msg) msg = await this.telegram.call('sendMessage', { chat_id: channelId, text: caption, reply_markup });
-        await this.store.transaction(st => {
+        const saved = await this.store.transaction(st => {
+          if (!st.videos.includes(videoId)) return false;
           st.playLinks[linkToken] = { video_id: videoId, channel_id: channelId, created_at: new Date(this.clock()).toISOString(), expires_at: this.clock() + 30 * 86400000 };
           if (!Array.isArray(st.channelPosts[channelId])) st.channelPosts[channelId] = [];
           st.channelPosts[channelId].push({ id: token().slice(0, 12), video_id: videoId, message_id: msg.message_id, link: botUrl, token: linkToken, posted_at: new Date(this.clock()).toISOString() });
+          return true;
         });
+        if (!saved) {
+          await this.telegram.call('deleteMessage', { chat_id: channelId, message_id: msg.message_id }).catch(() => {});
+          failed[channelId] = 'Video was removed before posting finished';
+          continue;
+        }
         posted[channelId] = { message_id: msg.message_id, link: botUrl };
       } catch (e) { failed[channelId] = String(e?.message || e).slice(0, 200); }
     }
@@ -574,6 +584,21 @@ export class App {
       }
     });
     for (const p of posts) await this.telegram.call('deleteMessage', p).catch(() => {});
+  }
+  async deleteAllVideos(expectedRevision) {
+    return this.withLibrary(() => this.store.transaction(s => {
+      if (videoLibraryRevision(s.videos) !== expectedRevision) return null;
+      const deleted = s.videos.length;
+      if (!deleted) return 0;
+      s.videos = [];
+      for (const key of ['videoMeta', 'videoLinks', 'playLinks', 'channelPosts', 'controlPosts', 'activeMessages', 'progress']) s[key] = {};
+      s.activeVideo = '';
+      delete s.videoCheck;
+      for (const [user, pending] of Object.entries(s.pending || {})) {
+        if (pending?.type === 'set_thumb') delete s.pending[user];
+      }
+      return deleted;
+    }));
   }
   async handleControlCallback(cb, user) {
     const [kind, controlId, idxText] = String(cb.data).split(':');
