@@ -2,12 +2,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 export const initialState = () => ({
-  videos: [], progress: {}, requests: {}, verification: {}, premium: {}, playAccess: {}, users: {}, deletions: {}, membershipPending: {}, membershipRequests: {},
+  videos: [], progress: {}, requests: {}, verification: {}, premium: {}, playAccess: {}, premiumPlans: {}, botAdmins: {}, users: {}, deletions: {}, membershipPending: {}, membershipRequests: {},
   tickets: [], supportLinks: {}, broadcasts: [], queue: [], logs: [], rates: {}, jobs: {}, updates: {}, dailyVideos: {}, adminSessions: {}, httpLimits: {},
   channels: [], videoMeta: {}, videoLinks: {}, activeVideo: '', activeMessages: {}, playLinks: {},
   channelPosts: {}, controlPosts: {}, pending: {}, membershipChannels: []
 });
-const records = ['progress','requests','verification','premium','playAccess','users','deletions','membershipPending','membershipRequests','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks','channelPosts','controlPosts','pending'];
+const records = ['progress','requests','verification','premium','playAccess','premiumPlans','botAdmins','users','deletions','membershipPending','membershipRequests','supportLinks','rates','jobs','updates','dailyVideos','adminSessions','httpLimits','videoMeta','videoLinks','activeMessages','playLinks','channelPosts','controlPosts','pending'];
 const arrays = ['videos','tickets','broadcasts','queue','logs','channels','membershipChannels'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -37,6 +37,9 @@ export function validateState(state) {
     (v.free_used != null && !count(v.free_used)) || (v.pass_used != null && !count(v.pass_used)) ||
     (v.pass_started_at != null && !Number.isFinite(v.pass_started_at)) || (v.pass_expires_at != null && !Number.isFinite(v.pass_expires_at)) ||
     (v.passes != null && !count(v.passes)))) throw new Error('Invalid state field: playAccess');
+  if (Object.entries(state.botAdmins || {}).some(([id, value]) => !/^[1-9]\d{0,19}$/.test(id) || value !== true)) throw new Error('Invalid state field: botAdmins');
+  if (Object.entries(state.premiumPlans || {}).some(([id, plan]) => !/^[1-9]\d{0,19}$/.test(id) || !isRecord(plan) ||
+    !count(plan.limit) || !plan.limit || !count(plan.used) || !Number.isFinite(plan.expires_at))) throw new Error('Invalid state field: premiumPlans');
   if (state.users && Object.values(state.users).some(v => !isRecord(v) ||
     (v.name != null && typeof v.name !== 'string') || (v.username != null && typeof v.username !== 'string') ||
     (v.first_seen != null && typeof v.first_seen !== 'string') || (v.last_seen != null && typeof v.last_seen !== 'string') ||
